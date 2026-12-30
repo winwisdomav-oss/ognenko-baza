@@ -365,6 +365,9 @@ class LocalVaultStore(private val context: Context) {
 
         val photoLines = mutableListOf<String>()
         val audioLines = mutableListOf<String>()
+        var firstLat: Double? = null
+        var firstLon: Double? = null
+        var firstAddress = ""
         var photoIdx = 0
         var audioIdx = 0
         var savedFiles = 0
@@ -375,6 +378,12 @@ class LocalVaultStore(private val context: Context) {
             val tempPath = att.optString("tempPath", "")
             val caption = att.optString("caption", "").trim()
             val dur = att.optInt("durationSec", 0)
+            val takenAt = att.optString("takenAt", "").trim()
+            val hasLat = att.has("lat") && !att.isNull("lat")
+            val hasLon = att.has("lon") && !att.isNull("lon")
+            val lat = if (hasLat) att.optDouble("lat") else null
+            val lon = if (hasLon) att.optDouble("lon") else null
+            val address = att.optString("address", "").trim()
             val srcFile = File(tempPath)
             if (!srcFile.exists() || !srcFile.isFile) continue
 
@@ -403,8 +412,22 @@ class LocalVaultStore(private val context: Context) {
                 val capStr = if (caption.isNotEmpty()) " — $caption" else ""
                 audioLines.add("- ![[$destName]]$durStr$capStr")
             } else {
+                if (firstLat == null && lat != null && lon != null && !lat.isNaN() && !lon.isNaN()) {
+                    firstLat = lat
+                    firstLon = lon
+                    firstAddress = address
+                }
+                val metaParts = mutableListOf<String>()
+                if (takenAt.isNotEmpty()) metaParts.add(takenAt)
+                if (lat != null && lon != null && !lat.isNaN() && !lon.isNaN()) {
+                    val coordStr = String.format(Locale.US, "%.5f, %.5f", lat, lon)
+                    val mapUrl = String.format(Locale.US, "https://yandex.ru/maps/?pt=%.5f,%.5f&z=16&l=sat,skl", lon, lat)
+                    metaParts.add("$coordStr ([Карта]($mapUrl))")
+                }
+                if (address.isNotEmpty()) metaParts.add(address)
+                val metaLine = if (metaParts.isNotEmpty()) "\n  📍 ${metaParts.joinToString(" · ")}" else ""
                 val capStr = if (caption.isNotEmpty()) "\n  *$caption*" else ""
-                photoLines.add("- ![[$destName]]$capStr")
+                photoLines.add("- ![[$destName]]$metaLine$capStr")
             }
         }
 
@@ -414,6 +437,12 @@ class LocalVaultStore(private val context: Context) {
             append("дата: $tsHuman\n")
             append("источник: android\n")
             append("статус: к-разбору\n")
+            if (firstLat != null && firstLon != null) {
+                append(String.format(Locale.US, "координаты: \"%.5f, %.5f\"\n", firstLat, firstLon))
+            }
+            if (firstAddress.isNotEmpty()) {
+                append("адрес: \"${firstAddress.replace("\"", "'")}\"\n")
+            }
             append("---\n\n")
             append("# $cleanTitle\n\n")
             if (body.isNotBlank()) {

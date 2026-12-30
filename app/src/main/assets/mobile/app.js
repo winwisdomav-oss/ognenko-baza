@@ -767,6 +767,10 @@
           tempPath: a.tempPath,
           caption: (a.caption || '').trim(),
           durationSec: a.durationSec || 0,
+          takenAt: a.takenAt || '',
+          lat: typeof a.lat === 'number' ? a.lat : null,
+          lon: typeof a.lon === 'number' ? a.lon : null,
+          address: a.address || '',
         }));
         const raw = nativeCall('saveInboxCard', vaultId(), title || defaultCardTitle('note'), text, JSON.stringify(attPayload));
         const res = safeJson(raw, { ok: true });
@@ -807,12 +811,20 @@
     }
     host.innerHTML = draft.attachments.map((att, idx) => {
       if (att.kind === 'photo') {
+        const geoParts = [];
+        if (att.takenAt) geoParts.push(att.takenAt);
+        if (att.address) {
+          geoParts.push(att.address);
+        } else if (typeof att.lat === 'number' && typeof att.lon === 'number') {
+          geoParts.push(`${att.lat.toFixed(5)}, ${att.lon.toFixed(5)}`);
+        }
         return `
           <div class="card-att-item">
             <div class="card-att-head">
               ${att.previewDataUrl ? `<img class="card-att-thumb" src="${att.previewDataUrl}" alt="Фото" />` : `<div class="card-att-thumb card-att-thumb-empty">${ICO.camera}</div>`}
               <div class="card-att-meta">
                 <div class="card-att-name">Фото ${idx + 1}</div>
+                ${geoParts.length ? `<div class="card-att-geo">📍 ${esc(geoParts.join(' · '))}</div>` : ''}
                 <input class="field-input card-att-cap" type="text" data-att-idx="${idx}" value="${esc(att.caption || '')}" placeholder="Подпись к фото…" />
               </div>
               <button class="sheet-close" type="button" data-att-del="${idx}" aria-label="Удалить">×</button>
@@ -1974,6 +1986,10 @@
           tempPath: p.tempPath || '',
           filename: p.filename || 'photo.jpg',
           previewDataUrl: p.previewDataUrl || '',
+          takenAt: p.takenAt || '',
+          lat: typeof p.lat === 'number' ? p.lat : null,
+          lon: typeof p.lon === 'number' ? p.lon : null,
+          address: p.address || '',
           caption: '',
         });
         renderCardAttachments();

@@ -7,10 +7,19 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.os.Bundle
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -45,8 +54,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingAudioVault: String = "pbase"
 
     private val cameraPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            if (results[Manifest.permission.CAMERA] == true) {
                 startCameraIntentNow()
             } else {
                 Toast.makeText(this, "Нужен доступ к камере для фото", Toast.LENGTH_SHORT).show()
@@ -69,7 +78,14 @@ class MainActivity : AppCompatActivity() {
                 bgExecutor.execute {
                     val photo = captureHelper.processCapturedPhoto()
                     if (photo != null) {
-                        val (name, bytes) = photo
+                        val (name, rawBytes) = photo
+                        val takenAt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date())
+                        val loc = getBestLocation()
+                        val lat = loc?.latitude
+                        val lon = loc?.longitude
+                        val address = if (lat != null && lon != null) reverseGeocode(lat, lon) else ""
+                        val bytes = stampPhoto(rawBytes, takenAt, lat, lon, address)
+
                         if (pendingPhotoDraft) {
                             val draftDir = File(cacheDir, "drafts").apply { mkdirs() }
                             val f = File(draftDir, "${System.currentTimeMillis()}_$name")
@@ -81,6 +97,12 @@ class MainActivity : AppCompatActivity() {
                                 put("filename", name)
                                 put("size", bytes.size)
                                 put("previewDataUrl", previewUrl)
+                                put("takenAt", takenAt)
+                                if (lat != null && lon != null) {
+                                    put("lat", lat)
+                                    put("lon", lon)
+                                }
+                                put("address", address)
                             })
                         } else {
                             val saved = store.queueInboxCapture(pendingPhotoVault, name, bytes, pendingPhotoCaption)
@@ -97,6 +119,95 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+    @SuppressLint("MissingPermission")
+    private fun getBestLocation(): Location? {
+        val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+        return try {
+            val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+            val providers = lm.getProviders(true)
+            var best: Location? = null
+            for (p in providers) {
+                val l = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+                if (best == null || l.time > best.time) {
+                    best = l
+                }
+            }
+            best
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun reverseGeocode(lat: Double, lon: Double): String {
+        return try {
+            if (!Geocoder.isPresent()) return ""
+            val geocoder = Geocoder(this, Locale("ru", "RU"))
+            val list = geocoder.getFromLocation(lat, lon, 1)
+            val a = list?.firstOrNull() ?: return ""
+            val parts = listOfNotNull(
+                a.locality ?: a.subAdminArea,
+                a.thoroughfare?.let { st -> if (a.featureName != null && a.featureName != st) "$st, ${a.featureName}" else st }
+            ).distinct().filter { it.isNotBlank() }
+            parts.joinToString(", ").take(90)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun stampPhoto(jpegBytes: ByteArray, takenAt: String, lat: Double?, lon: Double?, address: String): ByteArray {
+        return try {
+            val src = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return jpegBytes
+            val bmp = src.copy(Bitmap.Config.ARGB_8888, true)
+            src.recycle()
+            val canvas = Canvas(bmp)
+            val lines = mutableListOf(takenAt)
+            if (lat != null && lon != null) {
+                lines.add(String.format(Locale.US, "%.5f, %.5f", lat, lon))
+            }
+            if (address.isNotBlank()) {
+                lines.add(address)
+            }
+            val textSize = (bmp.width * 0.024f).coerceIn(22f, 44f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                this.textSize = textSize
+                isFakeBoldText = true
+                setShadowLayer(2f, 1f, 1f, Color.BLACK)
+            }
+            val padX = textSize * 0.7f
+            val padY = textSize * 0.55f
+            val lineH = textSize * 1.28f
+            val maxW = lines.maxOf { paint.measureText(it) }
+            val boxW = maxW + padX * 2
+            val boxH = lines.size * lineH + padY * 1.6f
+            val margin = (bmp.width * 0.02f).coerceAtLeast(16f)
+            val rect = RectF(
+                bmp.width - boxW - margin,
+                bmp.height - boxH - margin,
+                bmp.width - margin,
+                bmp.height - margin
+            )
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(150, 18, 18, 18)
+            }
+            canvas.drawRoundRect(rect, 12f, 12f, bgPaint)
+            var y = rect.top + padY + textSize * 0.85f
+            for (line in lines) {
+                canvas.drawText(line, rect.left + padX, y, paint)
+                y += lineH
+            }
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
+            jpegBytes
+        }
+    }
 
     private fun makePreviewDataUrl(jpegBytes: ByteArray): String {
         return try {
@@ -260,10 +371,19 @@ class MainActivity : AppCompatActivity() {
         pendingPhotoVault = vault
         pendingPhotoCaption = caption
         pendingPhotoDraft = toDraft
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+        val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasLoc = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (hasCam && hasLoc) {
             startCameraIntentNow()
         } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            val req = mutableListOf<String>()
+            if (!hasCam) req.add(Manifest.permission.CAMERA)
+            if (!hasLoc) {
+                req.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                req.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            cameraPermissionLauncher.launch(req.toTypedArray())
         }
     }
 

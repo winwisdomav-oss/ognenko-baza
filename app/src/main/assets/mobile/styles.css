@@ -1182,6 +1182,12 @@ button {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.card-att-thumb-empty svg,
+.card-att-audio-ico svg {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
 .card-att-meta {
   flex: 1;
   min-width: 0;
@@ -1189,8 +1195,15 @@ button {
 .card-att-name {
   font-size: 13px;
   font-weight: 600;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
   color: var(--text);
+}
+.card-att-geo {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 5px;
+  line-height: 1.3;
+  word-break: break-word;
 }
 .card-att-cap {
   margin-bottom: 0 !important;
@@ -1208,4 +1221,13 @@ button {
   justify-content: center;
   gap: 6px;
   height: 44px;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.card-add-row .btn svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--accent);
 }
