@@ -43,6 +43,26 @@ class MobileBridge(
     }
 
     @JavascriptInterface
+    fun setSyncMode(mode: String): String {
+        store.syncMode = mode
+        return store.getConfigJson().toString()
+    }
+
+    @JavascriptInterface
+    fun pullGDriveConfig() {
+        executor.execute {
+            val res = syncManager.pullGDriveConfigFromPc()
+            emit("gdrive_config_result", res)
+            if (res.optBoolean("ok", false)) {
+                val syncRes = syncManager.syncVault(store.activeVault) { phase, done, total ->
+                    emit("sync_progress", JSONObject().put("phase", phase).put("done", done).put("total", total))
+                }
+                emit("sync_done", syncRes)
+            }
+        }
+    }
+
+    @JavascriptInterface
     fun disconnectPc(): String {
         store.authToken = ""
         store.appendSyncLog("info", "Устройство отключено от ПК")

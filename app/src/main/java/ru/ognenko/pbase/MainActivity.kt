@@ -137,8 +137,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Auto-sync on app open/resume if paired and > 2 min since last sync (zwork-sync behavior)
-        if (store.autoSyncOnOpen && store.authToken.isNotEmpty() && store.serverUrl.isNotEmpty()) {
+        // Auto-sync on app open/resume if paired (Google Drive or PC) and > 2 min since last sync
+        val canSync = store.hasGDriveConfig() || (store.authToken.isNotEmpty() && store.serverUrl.isNotEmpty())
+        if (store.autoSyncOnOpen && canSync) {
             val lastTs = store.getLastSyncTs(store.activeVault)
             if (System.currentTimeMillis() - lastTs > 120_000L) {
                 bgExecutor.execute {

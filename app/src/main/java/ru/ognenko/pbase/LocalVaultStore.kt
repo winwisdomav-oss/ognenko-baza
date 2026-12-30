@@ -51,12 +51,34 @@ class LocalVaultStore(private val context: Context) {
         get() = prefs.getBoolean("auto_sync_open", true)
         set(value) = prefs.edit().putBoolean("auto_sync_open", value).apply()
 
+    var syncMode: String
+        get() = prefs.getString("sync_mode", if (hasGDriveConfig()) "gdrive" else "pc") ?: "pc"
+        set(value) = prefs.edit().putString("sync_mode", if (value == "gdrive") "gdrive" else "pc").apply()
+
+    fun hasGDriveConfig(): Boolean {
+        val raw = prefs.getString("gdrive_config", "") ?: ""
+        return raw.contains("refresh_token") && raw.contains("client_id")
+    }
+
+    fun saveGDriveConfig(obj: JSONObject) {
+        prefs.edit().putString("gdrive_config", obj.toString()).apply()
+    }
+
+    fun getGDriveConfig(): JSONObject? {
+        val raw = prefs.getString("gdrive_config", "") ?: ""
+        if (raw.isBlank()) return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
+
     fun getLastSyncTs(vault: String): Long = prefs.getLong("last_sync_$vault", 0L)
     fun setLastSyncTs(vault: String, ts: Long) = prefs.edit().putLong("last_sync_$vault", ts).apply()
 
     fun getConfigJson(): JSONObject = JSONObject().apply {
         put("serverUrl", serverUrl)
-        put("paired", authToken.isNotEmpty() && serverUrl.isNotEmpty())
+        put("paired", (authToken.isNotEmpty() && serverUrl.isNotEmpty()) || hasGDriveConfig())
+        put("pcPaired", authToken.isNotEmpty() && serverUrl.isNotEmpty())
+        put("gdriveConfigured", hasGDriveConfig())
+        put("syncMode", syncMode)
         put("deviceName", deviceName)
         put("activeVault", activeVault)
         put("theme", theme)

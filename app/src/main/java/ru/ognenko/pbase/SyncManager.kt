@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class SyncManager(private val store: LocalVaultStore) {
 
     private val syncing = AtomicBoolean(false)
+    private val gdrive = GoogleDriveSyncManager(store)
 
     data class HttpResult(
         val code: Int,
@@ -103,11 +104,19 @@ class SyncManager(private val store: LocalVaultStore) {
                     JSONObject().put("ok", false).put("error", "Сервер не вернул токен доступа")
                 } else {
                     store.authToken = token
-                    store.appendSyncLog("ok", "Устройство привязано к $cleanUrl")
+                    val gd = obj.optJSONObject("gdrive")
+                    var gdOk = false
+                    if (gd != null && gd.optBoolean("ok", false)) {
+                        store.saveGDriveConfig(gd)
+                        store.syncMode = "gdrive"
+                        gdOk = true
+                    }
+                    store.appendSyncLog("ok", if (gdOk) "Привязано к ПК и Google Диску" else "Устройство привязано к $cleanUrl")
                     JSONObject().apply {
                         put("ok", true)
                         put("serverUrl", cleanUrl)
                         put("deviceName", store.deviceName)
+                        put("gdriveConfigured", gdOk)
                     }
                 }
             }
@@ -118,6 +127,27 @@ class SyncManager(private val store: LocalVaultStore) {
         }
     }
 
+    fun pullGDriveConfigFromPc(): JSONObject {
+        if (store.serverUrl.isEmpty() || store.authToken.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Сначала подключитесь к ПК по Wi-Fi")
+        }
+        return try {
+            val res = request("GET", "/api/sync/gdrive/config")
+            if (!res.ok) return JSONObject().put("ok", false).put("error", "Ошибка ПК (${res.code})")
+            val obj = JSONObject(res.text)
+            if (obj.optBoolean("ok", false)) {
+                store.saveGDriveConfig(obj)
+                store.syncMode = "gdrive"
+                store.appendSyncLog("ok", "Конфигурация Google Диска получена с ПК")
+                JSONObject().put("ok", true).put("gdriveConfigured", true)
+            } else {
+                JSONObject().put("ok", false).put("error", obj.optString("error", "Google Диск не настроен на ПК"))
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", "Нет связи с ПК: ${e.message ?: ""}")
+        }
+    }
+
     // ---- Full / Fast 3-Way Sync (modeled on zwork-sync) ----
 
     fun syncVault(
@@ -125,6 +155,16 @@ class SyncManager(private val store: LocalVaultStore) {
         allowBulkDelete: Boolean = false,
         onProgress: (phase: String, done: Int, total: Int) -> Unit = { _, _, _ -> }
     ): JSONObject {
+        if (store.syncMode == "gdrive" && store.hasGDriveConfig()) {
+            if (!syncing.compareAndSet(false, true)) {
+                return JSONObject().put("ok", false).put("error", "Синхронизация уже выполняется")
+            }
+            return try {
+                gdrive.syncVault(vault, onProgress)
+            } finally {
+                syncing.set(false)
+            }
+        }
         if (store.serverUrl.isEmpty() || store.authToken.isEmpty()) {
             return JSONObject().put("ok", false).put("error", "Сначала подключите ПК во вкладке «Синхронизация»")
         }
@@ -407,8 +447,16 @@ class SyncManager(private val store: LocalVaultStore) {
     // ---- On-Demand Heavy File Download (/api/blob) ----
 
     fun downloadBlobToCache(vault: String, relPath: String): Pair<File?, String?> {
+        if (store.syncMode == "gdrive" && store.hasGDriveConfig()) {
+            val (f, err) = gdrive.downloadHeavyBlob(vault, relPath)
+            if (f != null) return Pair(f, null)
+            // Fallback to PC if reachable
+            if (store.serverUrl.isEmpty() || store.authToken.isEmpty()) {
+                return Pair(null, err)
+            }
+        }
         if (store.serverUrl.isEmpty() || store.authToken.isEmpty()) {
-            return Pair(null, "Подключитесь к ПК для открытия тяжёлых файлов")
+            return Pair(null, "Подключитесь к ПК или Google Диску для открытия тяжёлых файлов")
         }
         val safeName = relPath.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ._ -]"), "_")
         val keyHash = store.sha256("$vault:$relPath".toByteArray()).take(12)

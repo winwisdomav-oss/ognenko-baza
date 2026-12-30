@@ -1007,6 +1007,14 @@
           if (payload && payload.status === 'loading') {
             toast('Загрузка файла...');
           }
+        } else if (eventName === 'gdrive_config_result') {
+          if (payload && payload.ok) {
+            loadLocalData();
+            toast('Google Диск подключён!');
+          } else {
+            toast((payload && payload.error) || 'Не удалось получить конфиг Google Диска');
+          }
+          render();
         } else if (eventName === 'update_info') {
           state.updateChecking = false;
           state.updateInfo = payload || null;
@@ -1815,6 +1823,28 @@
           '</div>' +
         '</div>';
 
+        // Sync channel selector (Google Drive everywhere OR Direct PC Wi-Fi)
+        const syncMode = cfg.syncMode || (cfg.gdriveConfigured ? 'gdrive' : 'pc');
+        html += '<div class="card">' +
+          '<div class="card-head">' +
+            '<div class="card-title">☁️ Канал синхронизации</div>' +
+            '<span class="badge ' + (cfg.gdriveConfigured ? 'sage' : 'warn') + '">' + (cfg.gdriveConfigured ? 'Диск готов' : 'Нужен ПК 1 раз') + '</span>' +
+          '</div>' +
+          '<div class="contact-actions" style="margin-top:0;margin-bottom:8px">' +
+            '<button class="action-pill ' + (syncMode === 'gdrive' ? 'primary' : '') + '" data-sync-mode="gdrive">☁️ Google Диск</button>' +
+            '<button class="action-pill ' + (syncMode === 'pc' ? 'primary' : '') + '" data-sync-mode="pc">💻 Напрямую к ПК</button>' +
+          '</div>' +
+          '<div class="row-sub" style="white-space:normal;margin-bottom:8px">' +
+            (syncMode === 'gdrive'
+              ? (cfg.gdriveConfigured
+                  ? 'Синхронизация и открытие PDF/Excel работают через Google Диск в любом месте, даже при выключенном ПК.'
+                  : 'Подключитесь к ПК 1 раз по коду ниже — доступ к Google Диску передастся автоматически.')
+              : 'Прямой обмен с ПК по Wi-Fi или VPN без облака.') +
+          '</div>' +
+          (cfg.pcPaired && !cfg.gdriveConfigured ? '<button class="btn primary" id="btnPullGDrive">☁️ Подключить Google Диск с ПК</button>' : '') +
+          (cfg.paired ? '<button class="btn primary" id="btnSyncNowTop">🔄 Синхронизировать сейчас</button>' : '') +
+        '</div>';
+
         // Pairing / Connection card
         html += '<div class="card">' +
           '<div class="card-head">' +
@@ -1892,6 +1922,30 @@
             renderSync();
           });
         });
+
+        mainEl.querySelectorAll('[data-sync-mode]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            const m = btn.getAttribute('data-sync-mode');
+            if (m === 'gdrive' && !state.config.gdriveConfigured) {
+              toast('Сначала подключитесь к ПК 1 раз по коду ниже');
+              return;
+            }
+            if (Native && Native.setSyncMode) state.config = safeJson(Native.setSyncMode(m), state.config);
+            else state.config.syncMode = m;
+            renderSync();
+          });
+        });
+
+        const pullGd = document.getElementById('btnPullGDrive');
+        if (pullGd) pullGd.addEventListener('click', function () {
+          if (Native && Native.pullGDriveConfig) {
+            toast('Получение настроек Google Диска с ПК...');
+            Native.pullGDriveConfig();
+          }
+        });
+
+        const syncTop = document.getElementById('btnSyncNowTop');
+        if (syncTop) syncTop.addEventListener('click', triggerSync);
 
         mainEl.querySelectorAll('[data-set-theme]').forEach(function (btn) {
           btn.addEventListener('click', function () {
