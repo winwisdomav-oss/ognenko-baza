@@ -1122,3 +1122,90 @@ button {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+
+/* ---- Inbox Card Composer (v1.4.0) ---- */
+.card-rec-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+}
+.card-rec-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card-rec-acts {
+  display: flex;
+  gap: 6px;
+}
+.card-att-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.card-att-item {
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+}
+.card-att-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.card-att-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.card-att-thumb-empty,
+.card-att-audio-ico {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.card-att-meta {
+  flex: 1;
+  min-width: 0;
+}
+.card-att-name {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+.card-att-cap {
+  margin-bottom: 0 !important;
+  height: 38px !important;
+  font-size: 13.5px !important;
+}
+.card-add-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.card-add-row .btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 44px;
+}

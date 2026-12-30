@@ -5,8 +5,12 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -37,6 +41,7 @@ class MainActivity : AppCompatActivity() {
 
     private var pendingPhotoVault: String = "pbase"
     private var pendingPhotoCaption: String = ""
+    private var pendingPhotoDraft: Boolean = false
     private var pendingAudioVault: String = "pbase"
 
     private val cameraPermissionLauncher =
@@ -65,18 +70,51 @@ class MainActivity : AppCompatActivity() {
                     val photo = captureHelper.processCapturedPhoto()
                     if (photo != null) {
                         val (name, bytes) = photo
-                        val saved = store.queueInboxCapture(pendingPhotoVault, name, bytes, pendingPhotoCaption)
-                        emitToWebView("capture_saved", saved.put("kind", "photo"))
-                        if (store.authToken.isNotEmpty()) {
-                            val syncRes = syncManager.syncVault(pendingPhotoVault)
-                            emitToWebView("sync_done", syncRes)
+                        if (pendingPhotoDraft) {
+                            val draftDir = File(cacheDir, "drafts").apply { mkdirs() }
+                            val f = File(draftDir, "${System.currentTimeMillis()}_$name")
+                            f.writeBytes(bytes)
+                            val previewUrl = makePreviewDataUrl(bytes)
+                            emitToWebView("draft_photo_added", JSONObject().apply {
+                                put("ok", true)
+                                put("tempPath", f.absolutePath)
+                                put("filename", name)
+                                put("size", bytes.size)
+                                put("previewDataUrl", previewUrl)
+                            })
+                        } else {
+                            val saved = store.queueInboxCapture(pendingPhotoVault, name, bytes, pendingPhotoCaption)
+                            emitToWebView("capture_saved", saved.put("kind", "photo"))
+                            if (store.authToken.isNotEmpty() || store.hasGDriveConfig()) {
+                                val syncRes = syncManager.syncVault(pendingPhotoVault)
+                                emitToWebView("sync_done", syncRes)
+                            }
                         }
                     } else {
-                        emitToWebView("capture_saved", JSONObject().put("ok", false).put("error", "Не удалось обработать фото"))
+                        val ev = if (pendingPhotoDraft) "draft_photo_added" else "capture_saved"
+                        emitToWebView(ev, JSONObject().put("ok", false).put("error", "Не удалось обработать фото"))
                     }
                 }
             }
         }
+
+    private fun makePreviewDataUrl(jpegBytes: ByteArray): String {
+        return try {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+            val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts) ?: return ""
+            val maxW = 320
+            val scaled = if (bmp.width > maxW) {
+                val h = (bmp.height.toFloat() * maxW / bmp.width).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bmp, maxW, h, true).also { bmp.recycle() }
+            } else bmp
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+            scaled.recycle()
+            "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+    }
 
     private val qrScanLauncher =
         registerForActivityResult(ScanContract()) { result ->
@@ -218,9 +256,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun launchCameraCapture(vault: String, caption: String) {
+    fun launchCameraCapture(vault: String, caption: String, toDraft: Boolean = false) {
         pendingPhotoVault = vault
         pendingPhotoCaption = caption
+        pendingPhotoDraft = toDraft
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCameraIntentNow()
         } else {
@@ -251,6 +290,28 @@ class MainActivity : AppCompatActivity() {
         emitToWebView("audio_state", JSONObject().put("recording", started))
         if (!started) {
             Toast.makeText(this, "Не удалось начать запись аудио", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun stopAudioToDraft() {
+        bgExecutor.execute {
+            val res = captureHelper.stopAudioRecording()
+            emitToWebView("audio_state", JSONObject().put("recording", false))
+            if (res != null) {
+                val (name, bytes, durationSec) = res
+                val draftDir = File(cacheDir, "drafts").apply { mkdirs() }
+                val f = File(draftDir, "${System.currentTimeMillis()}_$name")
+                f.writeBytes(bytes)
+                emitToWebView("draft_audio_added", JSONObject().apply {
+                    put("ok", true)
+                    put("tempPath", f.absolutePath)
+                    put("filename", name)
+                    put("durationSec", durationSec)
+                    put("size", bytes.size)
+                })
+            } else {
+                emitToWebView("draft_audio_added", JSONObject().put("ok", false).put("error", "Запись слишком короткая"))
+            }
         }
     }
 

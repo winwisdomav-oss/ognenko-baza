@@ -219,11 +219,16 @@ class GoogleDriveSyncManager(private val store: LocalVaultStore) {
                     val type = item.optString("type", "")
                     try {
                         if (type == "inbox") {
-                            val localFile = File(item.optString("localFile", ""))
+                            val localRel = item.optString("local_path", "")
+                            val localFile = if (localRel.isNotEmpty()) {
+                                store.resolveLocalFile(vault, localRel)
+                            } else {
+                                File(item.optString("localFile", ""))
+                            }
                             if (!localFile.exists()) continue
                             val origName = item.optString("filename", localFile.name)
                             val safeName = origName.replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ._ -]"), "_")
-                            val relPath = "00_Входящие/${tsFmt.format(Date())}_${devSafe}_$safeName"
+                            val relPath = if (localRel.isNotEmpty()) localRel else "00_Входящие/${tsFmt.format(Date())}_${devSafe}_$safeName"
                             val bytes = localFile.readBytes()
                             val fid = uploadBytes(flatDriveName(relPath), filesFolderId, bytes, guessMime(relPath))
                             remoteFiles.put(relPath, JSONObject().apply {

@@ -336,6 +336,137 @@ class LocalVaultStore(private val context: Context) {
         }
     }
 
+    /**
+     * Save a rich Obsidian-style Inbox card folder:
+     * 00_Входящие/<YYYY-MM-DD_HHmm> — <Title>/
+     *   ├── <Title>.md   (frontmatter + text + ![[photo]] + ![[audio]] + captions)
+     *   ├── photo_1.jpg
+     *   └── audio_1.m4a
+     */
+    fun saveInboxCard(
+        vault: String,
+        title: String,
+        body: String,
+        attachmentsJson: String
+    ): JSONObject {
+        val now = Date()
+        val tsFolder = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(now)
+        val tsHuman = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now)
+        val cleanTitle = title.trim().ifBlank { "Карточка $tsHuman" }
+        val safeTitle = cleanTitle
+            .replace(Regex("[\\\\/:*?\"<>|]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(60)
+            .ifBlank { "Карточка" }
+
+        val cardFolder = "00_Входящие/${tsFolder} — ${safeTitle}"
+        val attachments = runCatching { JSONArray(attachmentsJson) }.getOrDefault(JSONArray())
+
+        val photoLines = mutableListOf<String>()
+        val audioLines = mutableListOf<String>()
+        var photoIdx = 0
+        var audioIdx = 0
+        var savedFiles = 0
+
+        for (i in 0 until attachments.length()) {
+            val att = attachments.optJSONObject(i) ?: continue
+            val kind = att.optString("kind", "")
+            val tempPath = att.optString("tempPath", "")
+            val caption = att.optString("caption", "").trim()
+            val dur = att.optInt("durationSec", 0)
+            val srcFile = File(tempPath)
+            if (!srcFile.exists() || !srcFile.isFile) continue
+
+            val ext = srcFile.extension.ifBlank { if (kind == "audio") "m4a" else "jpg" }
+            val destName = if (kind == "audio") {
+                audioIdx++
+                "audio_${audioIdx}.$ext"
+            } else {
+                photoIdx++
+                "photo_${photoIdx}.$ext"
+            }
+            val relPath = "$cardFolder/$destName"
+            val bytes = srcFile.readBytes()
+            writeLocalBytes(vault, relPath, bytes)
+            enqueueOutbox(vault, JSONObject().apply {
+                put("id", "card_att_${System.currentTimeMillis()}_$i")
+                put("type", "file")
+                put("path", relPath)
+                put("ts", System.currentTimeMillis())
+            })
+            runCatching { srcFile.delete() }
+            savedFiles++
+
+            if (kind == "audio") {
+                val durStr = if (dur > 0) " (${"%02d:%02d".format(dur / 60, dur % 60)})" else ""
+                val capStr = if (caption.isNotEmpty()) " — $caption" else ""
+                audioLines.add("- ![[$destName]]$durStr$capStr")
+            } else {
+                val capStr = if (caption.isNotEmpty()) "\n  *$caption*" else ""
+                photoLines.add("- ![[$destName]]$capStr")
+            }
+        }
+
+        val md = buildString {
+            append("---\n")
+            append("тип: входящее\n")
+            append("дата: $tsHuman\n")
+            append("источник: android\n")
+            append("статус: к-разбору\n")
+            append("---\n\n")
+            append("# $cleanTitle\n\n")
+            if (body.isNotBlank()) {
+                append(body.trim())
+                append("\n\n")
+            }
+            if (photoLines.isNotEmpty()) {
+                append("## Фотографии\n\n")
+                photoLines.forEach { append(it).append("\n") }
+                append("\n")
+            }
+            if (audioLines.isNotEmpty()) {
+                append("## Голосовые записи\n\n")
+                audioLines.forEach { append(it).append("\n") }
+                append("\n")
+            }
+        }
+
+        val mdRelPath = "$cardFolder/${safeTitle}.md"
+        writeLocalBytes(vault, mdRelPath, md.toByteArray(Charsets.UTF_8))
+        enqueueOutbox(vault, JSONObject().apply {
+            put("id", "card_md_${System.currentTimeMillis()}")
+            put("type", "file")
+            put("path", mdRelPath)
+            put("ts", System.currentTimeMillis())
+        })
+        savedFiles++
+
+        appendSyncLog("ok", "Создана карточка во Входящих: $safeTitle ($savedFiles ф.)")
+        return JSONObject().apply {
+            put("ok", true)
+            put("path", mdRelPath)
+            put("folder", cardFolder)
+            put("title", cleanTitle)
+            put("filesCount", savedFiles)
+        }
+    }
+
+    fun discardDraftFiles(pathsJson: String) {
+        val arr = runCatching { JSONArray(pathsJson) }.getOrDefault(JSONArray())
+        for (i in 0 until arr.length()) {
+            val p = arr.optString(i, "")
+            if (p.isNotBlank()) {
+                runCatching {
+                    val f = File(p)
+                    if (f.canonicalPath.startsWith(File(context.cacheDir, "drafts").canonicalPath)) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+
     // ---- Fast Offline Search (<50ms) ----
 
     fun searchLocal(vault: String, query: String, limit: Int = 40): JSONArray {

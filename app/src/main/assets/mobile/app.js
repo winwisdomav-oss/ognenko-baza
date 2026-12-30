@@ -617,12 +617,20 @@
       state.audioRecording = false;
       nativeCall('cancelAudioRecord');
     }
+    if (state.cardDraft && state.cardDraft.attachments && state.cardDraft.attachments.length) {
+      const paths = state.cardDraft.attachments.map(a => a.tempPath).filter(Boolean);
+      if (paths.length) nativeCall('discardDraftFiles', JSON.stringify(paths));
+    }
+    state.cardDraft = null;
     state.sheetOpen = false;
     $backdrop.classList.remove('open');
   }
 
   $backdrop.addEventListener('click', (e) => {
-    if (e.target === $backdrop) closeSheet();
+    if (e.target === $backdrop) {
+      if (state.cardDraft && state.cardDraft.active) return; // keep draft card open until Save or explicit ×
+      closeSheet();
+    }
   });
 
   // ---- Capture Sheets ----
@@ -640,21 +648,19 @@
     });
   }
 
-  function openPhotoSheet() {
-    openSheet('Сделать фото', `
-      <label class="field-label" for="photoCaption">Подпись (необязательно)</label>
-      <input class="field-input" id="photoCaption" type="text" placeholder="Например: счёт, акт, осмотр объекта..." />
-      <div class="btn-row">
-        <button class="btn btn-primary" type="button" id="btnTakePhoto">Открыть камеру</button>
-      </div>
-    `, (body) => {
-      const inp = body.querySelector('#photoCaption');
-      body.querySelector('#btnTakePhoto').onclick = () => {
-        nativeCall('capturePhoto', vaultId(), inp.value.trim());
-        closeSheet();
-      };
-    });
+  function defaultCardTitle(mode) {
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mi = String(now.getMinutes()).padStart(2, '0');
+    const prefix = mode === 'photo' ? 'Фото' : (mode === 'audio' ? 'Голосовая' : 'Заметка');
+    return `${prefix} ${dd}.${mm} ${hh}:${mi}`;
   }
+
+  function openPhotoSheet() { openInboxCardSheet('photo'); }
+  function openAudioSheet() { openInboxCardSheet('audio'); }
+  function openNoteSheet() { openInboxCardSheet('note'); }
 
   function stopAudioTimer() {
     if (state.audioTimer) {
@@ -669,98 +675,205 @@
     return `${m}:${s}`;
   }
 
-  function openAudioSheet() {
-    state.audioSec = 0;
-    state.audioRecording = false;
-    openSheet('Голосовая заметка', `
-      <div class="rec-box">
-        <div class="rec-dot hidden" id="recDot"></div>
-        <div class="rec-timer" id="recTimer">00:00</div>
-        <div class="muted-text" id="recHint">Нажмите «Начать запись»</div>
+  function openInboxCardSheet(initialMode) {
+    // Initialize or preserve active draft card
+    state.cardDraft = {
+      active: true,
+      title: defaultCardTitle(initialMode),
+      body: '',
+      attachments: [], // { id, kind: 'photo'|'audio', tempPath, filename, previewDataUrl, durationSec, caption }
+      recording: false,
+    };
+
+    openSheet('Новая карточка во входящие', `
+      <label class="field-label" for="cardTitle">Название карточки</label>
+      <input class="field-input" id="cardTitle" type="text" value="${esc(state.cardDraft.title)}" placeholder="Название карточки..." />
+
+      <label class="field-label" for="cardBody">Текст и заметки</label>
+      <textarea class="field-textarea" id="cardBody" rows="4" placeholder="Описание, договорённости, что нужно сделать..."></textarea>
+
+      <div id="cardRecPanel" class="card-rec-panel hidden">
+        <div class="card-rec-left">
+          <span class="rec-dot"></span>
+          <span class="tabular" id="cardRecTimer" style="font-weight:700;font-size:16px">00:00</span>
+          <span class="muted-text" style="font-size:12.5px">Идёт запись…</span>
+        </div>
+        <div class="card-rec-acts">
+          <button class="btn btn-sm btn-ghost" type="button" id="btnCardRecCancel">Отмена</button>
+          <button class="btn btn-sm btn-primary" type="button" id="btnCardRecStop">Готово</button>
+        </div>
       </div>
-      <label class="field-label" for="audioCaption">Подпись (необязательно)</label>
-      <input class="field-input" id="audioCaption" type="text" placeholder="Тема записи..." />
-      <div class="btn-row" id="recActions">
-        <button class="btn btn-primary" type="button" id="btnRecStart">Начать запись</button>
+
+      <div id="cardAttList" class="card-att-list"></div>
+
+      <div class="card-add-row">
+        <button class="btn btn-sm" type="button" id="btnCardAddPhoto">${ICO.camera}<span>+ Фото</span></button>
+        <button class="btn btn-sm" type="button" id="btnCardAddAudio">${ICO.mic}<span>+ Голос</span></button>
+      </div>
+
+      <div class="btn-row" style="margin-top:14px">
+        <button class="btn btn-primary" type="button" id="btnSaveInboxCard">Сохранить во входящие</button>
       </div>
     `, (body) => {
-      const btnStart = body.querySelector('#btnRecStart');
-      btnStart.onclick = () => {
+      const titleEl = body.querySelector('#cardTitle');
+      const bodyEl = body.querySelector('#cardBody');
+
+      titleEl.oninput = () => { if (state.cardDraft) state.cardDraft.title = titleEl.value; };
+      bodyEl.oninput = () => { if (state.cardDraft) state.cardDraft.body = bodyEl.value; };
+
+      body.querySelector('#btnCardAddPhoto').onclick = () => {
+        if (state.cardDraft && state.cardDraft.recording) {
+          showToast('Сначала остановите запись голоса');
+          return;
+        }
+        nativeCall('capturePhotoToDraft', vaultId());
+      };
+
+      body.querySelector('#btnCardAddAudio').onclick = () => {
+        if (state.cardDraft && state.cardDraft.recording) return;
         nativeCall('startAudioRecord', vaultId());
         setAudioUiRecording(true);
+      };
+
+      body.querySelector('#btnCardRecCancel').onclick = () => {
+        stopAudioTimer();
+        if (state.cardDraft) state.cardDraft.recording = false;
+        setAudioUiRecording(false);
+        nativeCall('cancelAudioRecord');
+      };
+
+      body.querySelector('#btnCardRecStop').onclick = () => {
+        stopAudioTimer();
+        if (state.cardDraft) state.cardDraft.recording = false;
+        setAudioUiRecording(false);
+        nativeCall('stopAudioToDraft');
+      };
+
+      body.querySelector('#btnSaveInboxCard').onclick = () => {
+        const draft = state.cardDraft;
+        if (!draft) return;
+        if (draft.recording) {
+          showToast('Сначала нажмите «Готово» на записи голоса');
+          return;
+        }
+        const title = (titleEl.value || '').trim();
+        const text = (bodyEl.value || '').trim();
+        if (!title && !text && draft.attachments.length === 0) {
+          showToast('Добавьте текст, фото или запись');
+          return;
+        }
+        const attPayload = draft.attachments.map(a => ({
+          kind: a.kind,
+          tempPath: a.tempPath,
+          caption: (a.caption || '').trim(),
+          durationSec: a.durationSec || 0,
+        }));
+        const raw = nativeCall('saveInboxCard', vaultId(), title || defaultCardTitle('note'), text, JSON.stringify(attPayload));
+        const res = safeJson(raw, { ok: true });
+        if (res && res.ok) {
+          state.cardDraft = null;
+          loadStateFromNative();
+          showToast('Карточка сохранена во входящие');
+          closeSheet();
+          render();
+        } else {
+          showToast((res && res.error) || 'Не удалось сохранить карточку');
+        }
+      };
+
+      renderCardAttachments();
+
+      // Trigger initial capture action right away while keeping the card open!
+      if (initialMode === 'photo') {
+        setTimeout(() => nativeCall('capturePhotoToDraft', vaultId()), 120);
+      } else if (initialMode === 'audio') {
+        setTimeout(() => {
+          nativeCall('startAudioRecord', vaultId());
+          setAudioUiRecording(true);
+        }, 120);
+      } else {
+        setTimeout(() => bodyEl.focus(), 180);
+      }
+    });
+  }
+
+  function renderCardAttachments() {
+    const host = document.getElementById('cardAttList');
+    const draft = state.cardDraft;
+    if (!host || !draft) return;
+    if (!draft.attachments.length) {
+      host.innerHTML = '';
+      return;
+    }
+    host.innerHTML = draft.attachments.map((att, idx) => {
+      if (att.kind === 'photo') {
+        return `
+          <div class="card-att-item">
+            <div class="card-att-head">
+              ${att.previewDataUrl ? `<img class="card-att-thumb" src="${att.previewDataUrl}" alt="Фото" />` : `<div class="card-att-thumb card-att-thumb-empty">${ICO.camera}</div>`}
+              <div class="card-att-meta">
+                <div class="card-att-name">Фото ${idx + 1}</div>
+                <input class="field-input card-att-cap" type="text" data-att-idx="${idx}" value="${esc(att.caption || '')}" placeholder="Подпись к фото…" />
+              </div>
+              <button class="sheet-close" type="button" data-att-del="${idx}" aria-label="Удалить">×</button>
+            </div>
+          </div>
+        `;
+      }
+      return `
+        <div class="card-att-item">
+          <div class="card-att-head">
+            <div class="card-att-audio-ico">${ICO.mic}</div>
+            <div class="card-att-meta">
+              <div class="card-att-name">Голосовая запись · <span class="tabular">${formatTimer(att.durationSec || 0)}</span></div>
+              <input class="field-input card-att-cap" type="text" data-att-idx="${idx}" value="${esc(att.caption || '')}" placeholder="Подпись к записи…" />
+            </div>
+            <button class="sheet-close" type="button" data-att-del="${idx}" aria-label="Удалить">×</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    host.querySelectorAll('[data-att-idx]').forEach((inp) => {
+      inp.oninput = () => {
+        const i = Number(inp.getAttribute('data-att-idx'));
+        if (state.cardDraft && state.cardDraft.attachments[i]) {
+          state.cardDraft.attachments[i].caption = inp.value;
+        }
+      };
+    });
+    host.querySelectorAll('[data-att-del]').forEach((btn) => {
+      btn.onclick = () => {
+        const i = Number(btn.getAttribute('data-att-del'));
+        if (!state.cardDraft) return;
+        const removed = state.cardDraft.attachments.splice(i, 1);
+        if (removed.length && removed[0].tempPath) {
+          nativeCall('discardDraftFiles', JSON.stringify([removed[0].tempPath]));
+        }
+        renderCardAttachments();
       };
     });
   }
 
   function setAudioUiRecording(active) {
     state.audioRecording = active;
-    const dot = document.getElementById('recDot');
-    const timer = document.getElementById('recTimer');
-    const hint = document.getElementById('recHint');
-    const acts = document.getElementById('recActions');
-    if (!acts) return;
+    if (state.cardDraft) state.cardDraft.recording = active;
+    const panel = document.getElementById('cardRecPanel');
+    const timer = document.getElementById('cardRecTimer');
     if (active) {
-      if (dot) dot.classList.remove('hidden');
-      if (hint) hint.textContent = 'Идёт запись...';
+      if (panel) panel.classList.remove('hidden');
       state.audioSec = 0;
       if (timer) timer.textContent = '00:00';
       stopAudioTimer();
       state.audioTimer = setInterval(() => {
         state.audioSec += 1;
-        const el = document.getElementById('recTimer');
+        const el = document.getElementById('cardRecTimer');
         if (el) el.textContent = formatTimer(state.audioSec);
       }, 1000);
-      acts.innerHTML = `
-        <button class="btn btn-danger" type="button" id="btnRecCancel">Отмена</button>
-        <button class="btn btn-primary" type="button" id="btnRecStop">Сохранить</button>
-      `;
-      acts.querySelector('#btnRecCancel').onclick = () => {
-        stopAudioTimer();
-        state.audioRecording = false;
-        nativeCall('cancelAudioRecord');
-        closeSheet();
-      };
-      acts.querySelector('#btnRecStop').onclick = () => {
-        stopAudioTimer();
-        state.audioRecording = false;
-        const cap = (document.getElementById('audioCaption') || {}).value || '';
-        nativeCall('stopAudioRecord', vaultId(), cap.trim());
-        showToast('Аудио сохранено во входящие');
-        closeSheet();
-      };
     } else {
       stopAudioTimer();
-      if (dot) dot.classList.add('hidden');
-      if (hint) hint.textContent = 'Запись остановлена';
+      if (panel) panel.classList.add('hidden');
     }
-  }
-
-  function openNoteSheet() {
-    openSheet('Быстрая заметка', `
-      <label class="field-label" for="noteTitle">Заголовок</label>
-      <input class="field-input" id="noteTitle" type="text" placeholder="Коротко о чём заметка" />
-      <label class="field-label" for="noteBody">Текст</label>
-      <textarea class="field-textarea" id="noteBody" placeholder="Запишите мысль, договорённость или поручение..."></textarea>
-      <div class="btn-row">
-        <button class="btn btn-primary" type="button" id="btnSaveNote">Сохранить</button>
-      </div>
-    `, (body) => {
-      const t = body.querySelector('#noteTitle');
-      const b = body.querySelector('#noteBody');
-      body.querySelector('#btnSaveNote').onclick = () => {
-        const title = t.value.trim();
-        const text = b.value.trim();
-        if (!title && !text) {
-          showToast('Введите текст заметки');
-          return;
-        }
-        nativeCall('saveQuickNote', vaultId(), title || 'Заметка', text || title);
-        loadStateFromNative();
-        showToast('Заметка сохранена во входящие');
-        closeSheet();
-        render();
-      };
-    });
   }
 
   // ---- Detail Bottom Sheets ----
@@ -1854,6 +1967,34 @@
         showToast(p.error || 'Не удалось подключить');
       }
       render();
+    } else if (eventName === 'draft_photo_added') {
+      if (p.ok && state.cardDraft) {
+        state.cardDraft.attachments.push({
+          kind: 'photo',
+          tempPath: p.tempPath || '',
+          filename: p.filename || 'photo.jpg',
+          previewDataUrl: p.previewDataUrl || '',
+          caption: '',
+        });
+        renderCardAttachments();
+        showToast('Фото добавлено в карточку');
+      } else if (p.error) {
+        showToast(p.error);
+      }
+    } else if (eventName === 'draft_audio_added') {
+      if (p.ok && state.cardDraft) {
+        state.cardDraft.attachments.push({
+          kind: 'audio',
+          tempPath: p.tempPath || '',
+          filename: p.filename || 'audio.m4a',
+          durationSec: p.durationSec || 0,
+          caption: '',
+        });
+        renderCardAttachments();
+        showToast('Запись добавлена в карточку');
+      } else if (p.error) {
+        showToast(p.error);
+      }
     } else if (eventName === 'capture_saved') {
       loadStateFromNative();
       if (p.ok) {

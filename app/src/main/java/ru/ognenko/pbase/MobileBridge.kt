@@ -202,8 +202,43 @@ class MobileBridge(
     fun capturePhoto(vault: String, caption: String) {
         val v = if (vault.isBlank()) store.activeVault else vault
         activity.runOnUiThread {
-            activity.launchCameraCapture(v, caption)
+            activity.launchCameraCapture(v, caption, toDraft = false)
         }
+    }
+
+    @JavascriptInterface
+    fun capturePhotoToDraft(vault: String) {
+        val v = if (vault.isBlank()) store.activeVault else vault
+        activity.runOnUiThread {
+            activity.launchCameraCapture(v, "", toDraft = true)
+        }
+    }
+
+    @JavascriptInterface
+    fun stopAudioToDraft() {
+        activity.runOnUiThread {
+            activity.stopAudioToDraft()
+        }
+    }
+
+    @JavascriptInterface
+    fun saveInboxCard(vault: String, title: String, body: String, attachmentsJson: String): String {
+        val v = if (vault.isBlank()) store.activeVault else vault
+        val res = store.saveInboxCard(v, title, body, attachmentsJson)
+        if (store.authToken.isNotEmpty() || store.hasGDriveConfig()) {
+            executor.execute {
+                val syncRes = syncManager.syncVault(v) { phase, done, total ->
+                    emit("sync_progress", JSONObject().put("phase", phase).put("done", done).put("total", total))
+                }
+                emit("sync_done", syncRes)
+            }
+        }
+        return res.toString()
+    }
+
+    @JavascriptInterface
+    fun discardDraftFiles(pathsJson: String) {
+        store.discardDraftFiles(pathsJson)
     }
 
     @JavascriptInterface
