@@ -632,6 +632,121 @@ class LocalVaultStore(private val context: Context) {
         }
     }
 
+    fun appendAttachmentToCard(
+        vault: String,
+        cardMdRelPath: String,
+        attJson: String
+    ): JSONObject {
+        val normMd = cardMdRelPath.replace('\\', '/').trim().trimStart('/')
+        if (!normMd.startsWith("00_Входящие/")) {
+            return JSONObject().put("ok", false).put("error", "Можно добавлять только в карточки входящих")
+        }
+        val folder = normMd.substringBeforeLast('/', "")
+        if (folder.isEmpty() || folder == "00_Входящие") {
+            return JSONObject().put("ok", false).put("error", "Не найдена папка карточки")
+        }
+        val att = runCatching { JSONObject(attJson) }.getOrNull()
+            ?: return JSONObject().put("ok", false).put("error", "Некорректные данные вложения")
+        val kind = att.optString("kind", "photo")
+        val tempPath = att.optString("tempPath", "")
+        val caption = att.optString("caption", "").trim()
+        val dur = att.optInt("durationSec", 0)
+        val takenAt = att.optString("takenAt", "").trim()
+        val hasLat = att.has("lat") && !att.isNull("lat")
+        val hasLon = att.has("lon") && !att.isNull("lon")
+        val lat = if (hasLat) att.optDouble("lat") else null
+        val lon = if (hasLon) att.optDouble("lon") else null
+        val address = att.optString("address", "").trim()
+
+        val srcFile = File(tempPath)
+        if (!srcFile.exists() || !srcFile.isFile) {
+            return JSONObject().put("ok", false).put("error", "Временный файл не найден")
+        }
+
+        val folderDir = resolveLocalFile(vault, folder)
+        folderDir.mkdirs()
+        val ext = srcFile.extension.ifBlank { if (kind == "audio") "m4a" else "jpg" }
+        val prefix = if (kind == "audio") "audio_" else "photo_"
+        var idx = 1
+        var destName = "${prefix}${idx}.$ext"
+        while (File(folderDir, destName).exists()) {
+            idx++
+            destName = "${prefix}${idx}.$ext"
+        }
+
+        val attRelPath = "$folder/$destName"
+        val bytes = srcFile.readBytes()
+        writeLocalBytes(vault, attRelPath, bytes)
+        enqueueOutbox(vault, JSONObject().apply {
+            put("id", "card_att_${System.currentTimeMillis()}_$idx")
+            put("type", "file")
+            put("path", attRelPath)
+            put("ts", System.currentTimeMillis())
+        })
+        runCatching { srcFile.delete() }
+
+        val existingMd = readTextFile(vault, normMd) ?: ""
+        val blockLine = if (kind == "audio") {
+            val durStr = if (dur > 0) " (${"%02d:%02d".format(dur / 60, dur % 60)})" else ""
+            val capStr = if (caption.isNotEmpty()) " — $caption" else ""
+            "- ![[$destName]]$durStr$capStr"
+        } else {
+            val metaParts = mutableListOf<String>()
+            if (takenAt.isNotEmpty()) metaParts.add(takenAt)
+            if (lat != null && lon != null && !lat.isNaN() && !lon.isNaN()) {
+                val coordStr = String.format(Locale.US, "%.5f, %.5f", lat, lon)
+                val mapUrl = String.format(Locale.US, "https://yandex.ru/maps/?pt=%.5f,%.5f&z=16&l=sat,skl", lon, lat)
+                metaParts.add("$coordStr ([Карта]($mapUrl))")
+            }
+            if (address.isNotEmpty()) metaParts.add(address)
+            val metaLine = if (metaParts.isNotEmpty()) "\n  📍 ${metaParts.joinToString(" · ")}" else ""
+            val capStr = if (caption.isNotEmpty()) "\n  *$caption*" else ""
+            "- ![[$destName]]$metaLine$capStr"
+        }
+
+        val sectionTitle = if (kind == "audio") "## Голосовые записи" else "## Фотографии"
+        val trimmed = existingMd.trimEnd()
+        val updatedMd = if (trimmed.contains(sectionTitle)) {
+            "$trimmed\n$blockLine\n"
+        } else {
+            "$trimmed\n\n$sectionTitle\n\n$blockLine\n"
+        }
+        writeTextFileAndQueue(vault, normMd, updatedMd)
+
+        runCatching {
+            val manifest = loadCachedManifest(vault)
+            val filesObj = manifest.optJSONObject("files") ?: JSONObject().also { manifest.put("files", it) }
+            val nowSec = System.currentTimeMillis() / 1000.0
+            val mime = if (kind == "audio") "audio/mp4" else "image/jpeg"
+            val attFile = resolveLocalFile(vault, attRelPath)
+            filesObj.put(attRelPath, JSONObject().apply {
+                put("size", attFile.length())
+                put("mtime", nowSec)
+                put("sha256", sha256File(attFile))
+                put("heavy", false)
+                put("mime", mime)
+            })
+            val mdFile = resolveLocalFile(vault, normMd)
+            filesObj.put(normMd, JSONObject().apply {
+                put("size", mdFile.length())
+                put("mtime", nowSec)
+                put("sha256", sha256File(mdFile))
+                put("heavy", false)
+                put("mime", "text/markdown")
+            })
+            saveCachedManifest(vault, manifest)
+        }
+
+        appendSyncLog("ok", "Добавлено вложение $destName в $folder")
+        return JSONObject().apply {
+            put("ok", true)
+            put("attPath", attRelPath)
+            put("attName", destName)
+            put("kind", kind)
+            put("updatedMd", updatedMd)
+        }
+    }
+
     // ---- Fast Offline Search (<50ms) ----
 
     fun searchLocal(vault: String, query: String, limit: Int = 40): JSONArray {

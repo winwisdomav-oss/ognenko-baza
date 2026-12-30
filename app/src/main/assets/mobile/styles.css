@@ -1305,3 +1305,31 @@ button {
   height: 44px;
   font-size: 13.5px;
 }
+
+/* ---- Inbox Card Quick Attach Menu (v1.4.3) ---- */
+.card-attach-menu {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--sidebar);
+  border: 1px solid var(--border);
+}
+.card-attach-menu .btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 42px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.card-attach-menu .btn svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--accent);
+}

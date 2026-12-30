@@ -715,6 +715,7 @@
       if (paths.length) nativeCall('discardDraftFiles', JSON.stringify(paths));
     }
     state.cardDraft = null;
+    state.activeCardView = null;
     state.sheetOpen = false;
     $backdrop.classList.remove('open');
   }
@@ -722,6 +723,7 @@
   $backdrop.addEventListener('click', (e) => {
     if (e.target === $backdrop) {
       if (state.cardDraft && state.cardDraft.active) return; // keep draft card open until Save or explicit ×
+      if (state.activeCardView && (state.activeCardView.isRecording || state.activeCardView.isEditing)) return;
       closeSheet();
     }
   });
@@ -1174,6 +1176,7 @@
   }
 
   const PENCIL_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+  const PAPERCLIP_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
   const TRASH_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 
   function splitFrontmatter(raw) {
@@ -1295,9 +1298,66 @@
 
     let editMode = false;
     let confirmDel = false;
+    let attachMenuOpen = false;
+
+    const persistCurrentEditIfNeeded = () => {
+      if (!editMode) return;
+      const ta = document.getElementById('cardEditMd');
+      if (!ta) return;
+      const nextBody = ta.value;
+      if (nextBody !== bodyMd) {
+        const wr = safeJson(nativeCall('writeFile', vaultId(), item.path, frontmatter + nextBody), { ok: false });
+        if (wr && wr.ok) bodyMd = nextBody;
+      }
+    };
+
+    const handleAddedAttachment = (kind, p) => {
+      if (!p || !p.ok) {
+        if (p && p.error) showToast(p.error);
+        return;
+      }
+      persistCurrentEditIfNeeded();
+      const attPayload = {
+        kind,
+        tempPath: p.tempPath || '',
+        caption: '',
+        durationSec: p.durationSec || 0,
+        takenAt: p.takenAt || '',
+        lat: typeof p.lat === 'number' ? p.lat : null,
+        lon: typeof p.lon === 'number' ? p.lon : null,
+        address: p.address || '',
+      };
+      const res = safeJson(nativeCall('appendAttachmentToCard', vaultId(), item.path, JSON.stringify(attPayload)), null);
+      if (res && res.ok) {
+        const sp = splitFrontmatter(res.updatedMd || (frontmatter + bodyMd));
+        frontmatter = sp.frontmatter;
+        bodyMd = sp.body;
+        item.attachments = item.attachments || [];
+        item.attachments.push({ path: res.attPath, name: res.attName, kind, size: p.size || 0 });
+        item.allPaths = item.allPaths || [item.path];
+        if (!item.allPaths.includes(res.attPath)) item.allPaths.push(res.attPath);
+        attachMenuOpen = false;
+        if (state.activeCardView) state.activeCardView.isRecording = false;
+        loadStateFromNative();
+        showToast(kind === 'audio' ? 'Запись добавлена в карточку' : 'Фото добавлено в карточку');
+        draw();
+        render();
+      } else {
+        showToast((res && res.error) || 'Не удалось добавить вложение');
+      }
+    };
 
     const draw = () => {
-      const headActs = (isMd ? `<button class="sheet-close" type="button" id="btnCardEditToggle" aria-label="Редактировать" title="Редактировать">${PENCIL_ICO}</button>` : '')
+      state.activeCardView = {
+        item,
+        isEditing: editMode,
+        isRecording: state.audioRecording,
+        onPhotoAdded: (p) => handleAddedAttachment('photo', p),
+        onAudioAdded: (p) => handleAddedAttachment('audio', p),
+      };
+
+      const headActs = (isMd ? `<button class="sheet-close" type="button" id="btnCardAttachToggle" aria-label="Добавить в карточку" title="Добавить фото, голос или текст">${PAPERCLIP_ICO}</button>` : '')
+        + (isMd ? `<button class="sheet-close" type="button" id="btnCardEditToggle" aria-label="Редактировать" title="Редактировать">${PENCIL_ICO}</button>` : '')
         + `<button class="sheet-close" type="button" id="btnCardDelete" aria-label="Удалить" title="Удалить">${TRASH_ICO}</button>`;
 
       let content = '';
@@ -1313,6 +1373,30 @@
         `;
       }
 
+      if (attachMenuOpen) {
+        content += `
+          <div class="card-attach-menu">
+            <button class="btn btn-sm" type="button" id="btnCardAttPhoto">${ICO.camera}<span>+ Фото</span></button>
+            <button class="btn btn-sm" type="button" id="btnCardAttAudio">${ICO.mic}<span>+ Голос</span></button>
+            <button class="btn btn-sm" type="button" id="btnCardAttText">${ICO.note}<span>+ Текст</span></button>
+          </div>
+        `;
+      }
+
+      content += `
+        <div id="cardRecPanel" class="card-rec-panel ${state.audioRecording ? '' : 'hidden'}">
+          <div class="card-rec-left">
+            <span class="rec-dot"></span>
+            <span class="tabular" id="cardRecTimer" style="font-weight:700;font-size:16px">${formatTimer(state.audioSec || 0)}</span>
+            <span class="muted-text" style="font-size:12.5px">Идёт запись…</span>
+          </div>
+          <div class="card-rec-acts">
+            <button class="btn btn-sm btn-ghost" type="button" id="btnCardRecCancel">Отмена</button>
+            <button class="btn btn-sm btn-primary" type="button" id="btnCardRecStop">Готово</button>
+          </div>
+        </div>
+      `;
+
       if (editMode) {
         content += `
           <label class="field-label" for="cardEditMd">Текст карточки</label>
@@ -1327,6 +1411,79 @@
       }
 
       openSheet(item.name || 'Карточка', content, (body) => {
+        const attToggle = document.getElementById('btnCardAttachToggle');
+        if (attToggle) {
+          attToggle.onclick = () => {
+            if (editMode) {
+              const ta = document.getElementById('cardEditMd');
+              if (ta) bodyMd = ta.value;
+            }
+            attachMenuOpen = !attachMenuOpen;
+            confirmDel = false;
+            draw();
+          };
+        }
+        const attPhoto = document.getElementById('btnCardAttPhoto');
+        if (attPhoto) {
+          attPhoto.onclick = () => {
+            if (state.audioRecording) {
+              showToast('Сначала остановите запись голоса');
+              return;
+            }
+            nativeCall('capturePhotoToDraft', vaultId());
+          };
+        }
+        const attAudio = document.getElementById('btnCardAttAudio');
+        if (attAudio) {
+          attAudio.onclick = () => {
+            if (state.audioRecording) return;
+            attachMenuOpen = false;
+            nativeCall('startAudioRecord', vaultId());
+            setAudioUiRecording(true);
+            if (state.activeCardView) state.activeCardView.isRecording = true;
+            draw();
+          };
+        }
+        const attText = document.getElementById('btnCardAttText');
+        if (attText) {
+          attText.onclick = () => {
+            const now = new Date();
+            const stamp = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+            if (editMode) {
+              const ta = document.getElementById('cardEditMd');
+              if (ta) bodyMd = ta.value;
+            }
+            bodyMd = `${bodyMd.trimEnd()}\n\n### Дополнение (${stamp})\n`;
+            editMode = true;
+            attachMenuOpen = false;
+            draw();
+            setTimeout(() => {
+              const ta2 = document.getElementById('cardEditMd');
+              if (ta2) {
+                ta2.focus();
+                ta2.setSelectionRange(ta2.value.length, ta2.value.length);
+              }
+            }, 60);
+          };
+        }
+        const recCancel = document.getElementById('btnCardRecCancel');
+        if (recCancel) {
+          recCancel.onclick = () => {
+            stopAudioTimer();
+            setAudioUiRecording(false);
+            if (state.activeCardView) state.activeCardView.isRecording = false;
+            nativeCall('cancelAudioRecord');
+          };
+        }
+        const recStop = document.getElementById('btnCardRecStop');
+        if (recStop) {
+          recStop.onclick = () => {
+            stopAudioTimer();
+            setAudioUiRecording(false);
+            if (state.activeCardView) state.activeCardView.isRecording = false;
+            nativeCall('stopAudioToDraft');
+          };
+        }
         const editBtn = document.getElementById('btnCardEditToggle');
         if (editBtn) {
           editBtn.onclick = () => {
@@ -2368,34 +2525,46 @@
       }
       render();
     } else if (eventName === 'draft_photo_added') {
-      if (p.ok && state.cardDraft) {
-        state.cardDraft.attachments.push({
-          kind: 'photo',
-          tempPath: p.tempPath || '',
-          filename: p.filename || 'photo.jpg',
-          previewDataUrl: p.previewDataUrl || '',
-          takenAt: p.takenAt || '',
-          lat: typeof p.lat === 'number' ? p.lat : null,
-          lon: typeof p.lon === 'number' ? p.lon : null,
-          address: p.address || '',
-          caption: '',
-        });
-        renderCardAttachments();
-        showToast('Фото добавлено в карточку');
+      if (state.cardDraft) {
+        if (p.ok) {
+          state.cardDraft.attachments.push({
+            kind: 'photo',
+            tempPath: p.tempPath || '',
+            filename: p.filename || 'photo.jpg',
+            previewDataUrl: p.previewDataUrl || '',
+            takenAt: p.takenAt || '',
+            lat: typeof p.lat === 'number' ? p.lat : null,
+            lon: typeof p.lon === 'number' ? p.lon : null,
+            address: p.address || '',
+            caption: '',
+          });
+          renderCardAttachments();
+          showToast('Фото добавлено в карточку');
+        } else if (p.error) {
+          showToast(p.error);
+        }
+      } else if (state.activeCardView && typeof state.activeCardView.onPhotoAdded === 'function') {
+        state.activeCardView.onPhotoAdded(p);
       } else if (p.error) {
         showToast(p.error);
       }
     } else if (eventName === 'draft_audio_added') {
-      if (p.ok && state.cardDraft) {
-        state.cardDraft.attachments.push({
-          kind: 'audio',
-          tempPath: p.tempPath || '',
-          filename: p.filename || 'audio.m4a',
-          durationSec: p.durationSec || 0,
-          caption: '',
-        });
-        renderCardAttachments();
-        showToast('Запись добавлена в карточку');
+      if (state.cardDraft) {
+        if (p.ok) {
+          state.cardDraft.attachments.push({
+            kind: 'audio',
+            tempPath: p.tempPath || '',
+            filename: p.filename || 'audio.m4a',
+            durationSec: p.durationSec || 0,
+            caption: '',
+          });
+          renderCardAttachments();
+          showToast('Запись добавлена в карточку');
+        } else if (p.error) {
+          showToast(p.error);
+        }
+      } else if (state.activeCardView && typeof state.activeCardView.onAudioAdded === 'function') {
+        state.activeCardView.onAudioAdded(p);
       } else if (p.error) {
         showToast(p.error);
       }

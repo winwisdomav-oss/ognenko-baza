@@ -279,6 +279,21 @@ class MobileBridge(
     }
 
     @JavascriptInterface
+    fun appendAttachmentToCard(vault: String, cardMdRelPath: String, attJson: String): String {
+        val v = if (vault.isBlank()) store.activeVault else vault
+        val res = store.appendAttachmentToCard(v, cardMdRelPath, attJson)
+        if (res.optBoolean("ok", false) && (store.authToken.isNotEmpty() || store.hasGDriveConfig())) {
+            executor.execute {
+                val syncRes = syncManager.syncVault(v) { phase, done, total ->
+                    emit("sync_progress", JSONObject().put("phase", phase).put("done", done).put("total", total))
+                }
+                emit("sync_done", syncRes)
+            }
+        }
+        return res.toString()
+    }
+
+    @JavascriptInterface
     fun startAudioRecord(vault: String) {
         val v = if (vault.isBlank()) store.activeVault else vault
         activity.runOnUiThread {
