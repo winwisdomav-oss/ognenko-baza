@@ -1190,7 +1190,7 @@
         const lastSync = v === 'ognenko' ? state.config.lastSyncOgnenko : state.config.lastSyncPbase;
         const outboxCount = Native ? Native.getOutboxCount(v) : 0;
 
-        let syncLabel = '⚪ Не подключено к ПК';
+        let syncLabel = '⚪ Google Диск не подключён';
         if (state.syncing) {
           syncLabel = '🔄 ' + (state.syncPhase || 'Синхронизация...');
         } else if (state.syncError) {
@@ -1823,43 +1823,23 @@
           '</div>' +
         '</div>';
 
-        // Sync channel selector (Google Drive everywhere OR Direct PC Wi-Fi)
-        const syncMode = cfg.syncMode || (cfg.gdriveConfigured ? 'gdrive' : 'pc');
+        // Sync via Google Drive (1-tap QR scan — no IPs or manual codes)
         html += '<div class="card">' +
           '<div class="card-head">' +
-            '<div class="card-title">☁️ Канал синхронизации</div>' +
-            '<span class="badge ' + (cfg.gdriveConfigured ? 'sage' : 'warn') + '">' + (cfg.gdriveConfigured ? 'Диск готов' : 'Нужен ПК 1 раз') + '</span>' +
+            '<div class="card-title">☁️ Google Диск</div>' +
+            '<span class="badge ' + (cfg.gdriveConfigured ? 'sage' : 'warn') + '">' + (cfg.gdriveConfigured ? 'Подключено' : 'Не подключено') + '</span>' +
           '</div>' +
-          '<div class="contact-actions" style="margin-top:0;margin-bottom:8px">' +
-            '<button class="action-pill ' + (syncMode === 'gdrive' ? 'primary' : '') + '" data-sync-mode="gdrive">☁️ Google Диск</button>' +
-            '<button class="action-pill ' + (syncMode === 'pc' ? 'primary' : '') + '" data-sync-mode="pc">💻 Напрямую к ПК</button>' +
+          '<div class="row-sub" style="white-space:normal;margin-bottom:10px">' +
+            (cfg.gdriveConfigured
+              ? 'Синхронизация заметок, задач, фото/аудио и открытие PDF/Word/Excel работают в любом месте, даже при выключенном ПК.'
+              : 'Откройте на ПК кнопку «📱 Телефон» и наведите камеру на QR-код — всё настроится автоматически за 1 секунду.') +
           '</div>' +
-          '<div class="row-sub" style="white-space:normal;margin-bottom:8px">' +
-            (syncMode === 'gdrive'
-              ? (cfg.gdriveConfigured
-                  ? 'Синхронизация и открытие PDF/Excel работают через Google Диск в любом месте, даже при выключенном ПК.'
-                  : 'Подключитесь к ПК 1 раз по коду ниже — доступ к Google Диску передастся автоматически.')
-              : 'Прямой обмен с ПК по Wi-Fi или VPN без облака.') +
-          '</div>' +
-          (cfg.pcPaired && !cfg.gdriveConfigured ? '<button class="btn primary" id="btnPullGDrive">☁️ Подключить Google Диск с ПК</button>' : '') +
-          (cfg.paired ? '<button class="btn primary" id="btnSyncNowTop">🔄 Синхронизировать сейчас</button>' : '') +
-        '</div>';
-
-        // Pairing / Connection card
-        html += '<div class="card">' +
-          '<div class="card-head">' +
-            '<div class="card-title">💻 Связь с компьютером</div>' +
-            '<span class="badge ' + (cfg.paired ? 'sage' : 'warn') + '">' + (cfg.paired ? 'Подключено' : 'Не привязано') + '</span>' +
-          '</div>' +
-          '<label class="field-label">Адрес сервера ПК (Wi-Fi или VPN)</label>' +
-          '<input class="field-input" id="inpServerUrl" placeholder="http://192.168.1.100:8788" value="' + esc(cfg.serverUrl) + '" />' +
-          '<label class="field-label">6-значный код подключения с экрана ПК</label>' +
-          '<input class="field-input" id="inpPairCode" inputmode="numeric" maxlength="6" placeholder="123456" />' +
-          '<label class="field-label">Имя этого телефона</label>' +
-          '<input class="field-input" id="inpDeviceName" value="' + esc(cfg.deviceName) + '" />' +
-          '<button class="btn primary" id="btnPairNow">Подключить ПК</button>' +
-          (cfg.paired ? '<button class="btn" id="btnSyncNow">🔄 Синхронизировать сейчас</button>' : '') +
-          (cfg.paired ? '<button class="btn danger" id="btnDisconnect">Отключить устройство</button>' : '') +
+          (cfg.gdriveConfigured
+            ? '<button class="btn primary" id="btnSyncNowTop">🔄 Синхронизировать сейчас</button>' +
+              '<button class="btn" id="btnScanQr">📷 Переподключить по QR-коду</button>' +
+              '<button class="btn danger" id="btnDisconnect">Отключить Google Диск</button>'
+            : '<button class="btn primary" id="btnScanQr">📷 Сканировать QR-код с ПК</button>' +
+              '<button class="btn" id="btnPasteKey">📋 Вставить ключ из буфера</button>') +
         '</div>';
 
         // Theme selector (4 exact themes)
@@ -1923,25 +1903,26 @@
           });
         });
 
-        mainEl.querySelectorAll('[data-sync-mode]').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            const m = btn.getAttribute('data-sync-mode');
-            if (m === 'gdrive' && !state.config.gdriveConfigured) {
-              toast('Сначала подключитесь к ПК 1 раз по коду ниже');
-              return;
-            }
-            if (Native && Native.setSyncMode) state.config = safeJson(Native.setSyncMode(m), state.config);
-            else state.config.syncMode = m;
-            renderSync();
-          });
+        const scanQr = document.getElementById('btnScanQr');
+        if (scanQr) scanQr.addEventListener('click', function () {
+          if (Native && Native.scanQrCode) Native.scanQrCode();
         });
 
-        const pullGd = document.getElementById('btnPullGDrive');
-        if (pullGd) pullGd.addEventListener('click', function () {
-          if (Native && Native.pullGDriveConfig) {
-            toast('Получение настроек Google Диска с ПК...');
-            Native.pullGDriveConfig();
-          }
+        const pasteKey = document.getElementById('btnPasteKey');
+        if (pasteKey) pasteKey.addEventListener('click', function () {
+          openSheet(
+            '<div class="sheet-head"><h2 class="sheet-title">📋 Ключ Google Диска</h2><button class="close-btn" id="btnCloseSheet">×</button></div>' +
+            '<div class="row-sub" style="margin-bottom:8px">Нажмите «Скопировать ключ» в окне «Телефон» на ПК и вставьте сюда:</div>' +
+            '<textarea class="field-textarea" id="gdriveKeyInput" placeholder="{&quot;t&quot;:&quot;ogd1&quot;,...}"></textarea>' +
+            '<button class="btn primary" id="btnApplyGDriveKey">Подключить</button>'
+          );
+          document.getElementById('btnCloseSheet').addEventListener('click', closeSheet);
+          document.getElementById('btnApplyGDriveKey').addEventListener('click', function () {
+            const val = (document.getElementById('gdriveKeyInput').value || '').trim();
+            if (!val) { toast('Вставьте ключ'); return; }
+            closeSheet();
+            if (Native && Native.applyGDriveKey) Native.applyGDriveKey(val);
+          });
         });
 
         const syncTop = document.getElementById('btnSyncNowTop');

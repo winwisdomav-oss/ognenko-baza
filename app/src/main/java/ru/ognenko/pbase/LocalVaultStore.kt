@@ -70,6 +70,40 @@ class LocalVaultStore(private val context: Context) {
         return runCatching { JSONObject(raw) }.getOrNull()
     }
 
+    fun clearGDriveConfig() {
+        prefs.edit().remove("gdrive_config").apply()
+    }
+
+    fun applyCompactQrPayload(rawText: String): JSONObject {
+        return try {
+            val obj = JSONObject(rawText.trim())
+            val cid = obj.optString("c", obj.optString("client_id", "")).trim()
+            val csec = obj.optString("s", obj.optString("client_secret", "")).trim()
+            val rtok = obj.optString("r", obj.optString("refresh_token", "")).trim()
+            val pFolder = obj.optString("p", obj.optJSONObject("vaults")?.optJSONObject("pbase")?.optString("folder_id", "") ?: "").trim()
+            val oFolder = obj.optString("o", obj.optJSONObject("vaults")?.optJSONObject("ognenko")?.optString("folder_id", "") ?: "").trim()
+            if (cid.isEmpty() || csec.isEmpty() || rtok.isEmpty() || pFolder.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "Неверный QR-код (нужен QR из окна «Телефон» на ПК)")
+            }
+            val full = JSONObject().apply {
+                put("ok", true)
+                put("client_id", cid)
+                put("client_secret", csec)
+                put("refresh_token", rtok)
+                put("vaults", JSONObject().apply {
+                    put("pbase", JSONObject().put("folder_id", pFolder).put("folder_name", "Ognenko_PBase_Sync"))
+                    put("ognenko", JSONObject().put("folder_id", oFolder).put("folder_name", "Ognenko_Personal_Sync"))
+                })
+            }
+            saveGDriveConfig(full)
+            syncMode = "gdrive"
+            appendSyncLog("ok", "Google Диск подключён по QR-коду")
+            JSONObject().put("ok", true).put("gdriveConfigured", true)
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", "Не удалось прочитать QR-код")
+        }
+    }
+
     fun getLastSyncTs(vault: String): Long = prefs.getLong("last_sync_$vault", 0L)
     fun setLastSyncTs(vault: String, ts: Long) = prefs.edit().putLong("last_sync_$vault", ts).apply()
 

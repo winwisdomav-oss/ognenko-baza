@@ -65,8 +65,30 @@ class MobileBridge(
     @JavascriptInterface
     fun disconnectPc(): String {
         store.authToken = ""
-        store.appendSyncLog("info", "Устройство отключено от ПК")
+        store.clearGDriveConfig()
+        store.appendSyncLog("info", "Синхронизация отключена")
         return store.getConfigJson().toString()
+    }
+
+    @JavascriptInterface
+    fun scanQrCode() {
+        activity.runOnUiThread {
+            activity.launchQrScanner()
+        }
+    }
+
+    @JavascriptInterface
+    fun applyGDriveKey(rawText: String) {
+        executor.execute {
+            val res = store.applyCompactQrPayload(rawText)
+            emit("gdrive_config_result", res)
+            if (res.optBoolean("ok", false)) {
+                val syncRes = syncManager.syncVault(store.activeVault) { phase, done, total ->
+                    emit("sync_progress", JSONObject().put("phase", phase).put("done", done).put("total", total))
+                }
+                emit("sync_done", syncRes)
+            }
+        }
     }
 
     @JavascriptInterface

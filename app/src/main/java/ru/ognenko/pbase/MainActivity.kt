@@ -19,6 +19,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -75,6 +77,34 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+    private val qrScanLauncher =
+        registerForActivityResult(ScanContract()) { result ->
+            val raw = result.contents
+            if (raw.isNullOrBlank()) {
+                return@registerForActivityResult
+            }
+            bgExecutor.execute {
+                val res = store.applyCompactQrPayload(raw)
+                emitToWebView("gdrive_config_result", res)
+                if (res.optBoolean("ok", false)) {
+                    val syncRes = syncManager.syncVault(store.activeVault) { phase, done, total ->
+                        emitToWebView("sync_progress", JSONObject().put("phase", phase).put("done", done).put("total", total))
+                    }
+                    emitToWebView("sync_done", syncRes)
+                }
+            }
+        }
+
+    fun launchQrScanner() {
+        val opts = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Наведите камеру на QR-код в окне «Телефон» на ПК")
+            setBeepEnabled(false)
+            setOrientationLocked(true)
+        }
+        qrScanLauncher.launch(opts)
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
