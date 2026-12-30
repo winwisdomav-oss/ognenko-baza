@@ -379,18 +379,108 @@
     return out.sort((a, b2) => a.name.localeCompare(b2.name, 'ru'));
   }
 
+  function cleanInboxTitle(rawName) {
+    return String(rawName || '')
+      .replace(/\.md$/i, '')
+      .replace(/^\d{4}-\d{2}-\d{2}(?:[_ ]\d{4,6})?\s*[—\-_]\s*/, '')
+      .trim() || String(rawName || 'Карточка');
+  }
+
+  function detectAttKind(path) {
+    const low = String(path || '').toLowerCase();
+    if (/\.(jpe?g|png|webp|gif|heic)$/.test(low)) return 'photo';
+    if (/\.(m4a|mp3|ogg|wav|aac|opus)$/.test(low)) return 'audio';
+    return 'file';
+  }
+
   function getInboxList() {
-    const b = state.bundle || {};
-    if (Array.isArray(b.inbox)) return b.inbox;
+    const byPath = new Map();
+    const putEntry = (rawPath, meta) => {
+      const norm = String(rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!norm || !/(^|\/)00_Входящие\//i.test(norm)) return;
+      const prev = byPath.get(norm) || {};
+      byPath.set(norm, {
+        path: norm,
+        name: fileBaseName(norm),
+        mtime: Math.max(Number(prev.mtime || 0), Number((meta && meta.mtime) || 0)),
+        size: Number((meta && meta.size) || prev.size || 0),
+      });
+    };
+
     const files = (state.manifest && state.manifest.files) || {};
-    const items = [];
     for (const rel of Object.keys(files)) {
-      if (/(^|\/)00_Входящие\//i.test(rel)) {
-        const meta = files[rel] || {};
-        items.push({ path: rel, name: fileBaseName(rel), mtime: meta.mtime || 0, size: meta.size || 0 });
+      putEntry(rel, files[rel]);
+    }
+    const b = state.bundle || {};
+    if (Array.isArray(b.inbox)) {
+      for (const entry of b.inbox) {
+        if (typeof entry === 'string') putEntry(entry, {});
+        else if (entry && entry.path) putEntry(entry.path, entry);
       }
     }
-    return items.sort((a, c) => (c.mtime || 0) - (a.mtime || 0));
+
+    const folderMap = new Map();
+    const loose = [];
+
+    for (const f of byPath.values()) {
+      const idx = f.path.search(/(^|\/)00_Входящие\//i);
+      const after = f.path.slice(idx).replace(/^\/?00_Входящие\//i, '');
+      const parts = after.split('/').filter(Boolean);
+      if (parts.length >= 2) {
+        const folderName = parts[0];
+        const prefix = f.path.slice(0, f.path.length - after.length) + folderName;
+        if (!folderMap.has(prefix)) {
+          folderMap.set(prefix, { folderName, folder: prefix, files: [] });
+        }
+        folderMap.get(prefix).files.push(f);
+      } else {
+        const kind = detectAttKind(f.path);
+        const isMd = /\.md$/i.test(f.path);
+        loose.push({
+          isCard: false,
+          folder: '',
+          path: f.path,
+          name: isMd ? cleanInboxTitle(f.name) : f.name,
+          attachments: [],
+          allPaths: [f.path],
+          mtime: f.mtime,
+          size: f.size,
+          subtitle: isMd ? 'Заметка' : (kind === 'photo' ? 'Фото' : (kind === 'audio' ? 'Аудио' : (f.size ? formatBytes(f.size) : 'Файл'))),
+        });
+      }
+    }
+
+    const cards = [];
+    for (const grp of folderMap.values()) {
+      const mdFile = grp.files.find((x) => /\.md$/i.test(x.path));
+      const atts = grp.files
+        .filter((x) => !/\.md$/i.test(x.path))
+        .sort((a, c) => a.name.localeCompare(c.name, 'ru'))
+        .map((x) => ({ path: x.path, name: x.name, kind: detectAttKind(x.path), size: x.size }));
+      const photos = atts.filter((a) => a.kind === 'photo').length;
+      const audios = atts.filter((a) => a.kind === 'audio').length;
+      const others = atts.length - photos - audios;
+      const subParts = [];
+      if (photos > 0) subParts.push(`📷 ${photos} фото`);
+      if (audios > 0) subParts.push(`🎙 ${audios} аудио`);
+      if (others > 0) subParts.push(`📎 ${others} ф.`);
+      const maxMtime = grp.files.reduce((acc, x) => Math.max(acc, x.mtime || 0), 0);
+      const primary = mdFile || grp.files[0];
+      const titleSource = mdFile ? mdFile.name : grp.folderName;
+      cards.push({
+        isCard: true,
+        folder: grp.folder,
+        path: primary.path,
+        name: cleanInboxTitle(titleSource),
+        attachments: atts,
+        allPaths: grp.files.map((x) => x.path),
+        mtime: maxMtime,
+        size: grp.files.reduce((acc, x) => acc + (x.size || 0), 0),
+        subtitle: subParts.length ? subParts.join(' · ') : 'Заметка',
+      });
+    }
+
+    return cards.concat(loose).sort((a, c) => (c.mtime || 0) - (a.mtime || 0));
   }
 
   // Bug Fix #4: match manifest files by proj.folder prefix (fallback code/name) + pin card_path & journal_path
@@ -595,13 +685,16 @@
   }
 
   // ---- Bottom Sheet Engine ----
-  function openSheet(title, bodyHtml, onMount, extraHeadHtml) {
+  function openSheet(title, bodyHtml, onMount, extraHeadHtml, headActsHtml) {
     state.sheetOpen = true;
     $sheet.innerHTML = `
       <div class="sheet-handle"></div>
       <div class="sheet-head">
         <div class="sheet-title">${esc(title)}${extraHeadHtml || ''}</div>
-        <button class="sheet-close" type="button" id="sheetCloseBtn" aria-label="Закрыть">×</button>
+        <div class="sheet-head-acts">
+          ${headActsHtml || ''}
+          <button class="sheet-close" type="button" id="sheetCloseBtn" aria-label="Закрыть">×</button>
+        </div>
       </div>
       <div class="sheet-body" id="sheetBody">${bodyHtml}</div>
     `;
@@ -1080,28 +1173,322 @@
     }, kindBadge);
   }
 
-  function openInboxSheet() {
-    const inbox = getInboxList();
-    const html = inbox.length
-      ? `<div class="card">${inbox.map((item, i) => `
-          <button class="list-row" type="button" data-inbox-idx="${i}">
-            <div class="list-main">
-              <div class="list-title">${esc(item.name || fileBaseName(item.path))}</div>
-              <div class="list-sub">${item.size ? formatBytes(item.size) : 'Входящий файл'}</div>
-            </div>
-            <span class="list-chevron">›</span>
-          </button>
-        `).join('')}</div>`
-      : '<div class="empty-state">Во входящих пока пусто</div>';
+  const PENCIL_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+  const TRASH_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
 
-    openSheet(`Входящие (${inbox.length})`, html, (body) => {
-      body.querySelectorAll('[data-inbox-idx]').forEach((btn) => {
-        btn.onclick = () => {
-          const item = inbox[Number(btn.getAttribute('data-inbox-idx'))];
-          if (item && item.path) openVaultFile(item.path, item.name || fileBaseName(item.path));
-        };
-      });
-    });
+  function splitFrontmatter(raw) {
+    const text = String(raw || '').replace(/\r\n/g, '\n');
+    const m = text.match(/^(---\n[\s\S]*?\n---\n?)/);
+    if (m) return { frontmatter: m[1], body: text.slice(m[1].length) };
+    return { frontmatter: '', body: text };
+  }
+
+  function resolveCardAttPath(item, refName) {
+    const cleanRef = String(refName || '').trim().split('|')[0].trim();
+    const lowRef = cleanRef.toLowerCase();
+    const atts = item.attachments || [];
+    const found = atts.find((a) => a.name.toLowerCase() === lowRef || a.path.toLowerCase() === lowRef);
+    if (found) return found.path;
+    if (item.folder) return `${item.folder}/${cleanRef}`;
+    return cleanRef;
+  }
+
+  function renderCardMarkdown(bodyMd, item) {
+    const embedded = new Set();
+    const lines = String(bodyMd || '').replace(/\r\n/g, '\n').split('\n');
+    let html = '';
+    let inList = false;
+
+    const inline = (s) => esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '<strong>$2</strong>')
+      .replace(/\[\[([^\]]+)\]\]/g, '<strong>$1</strong>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2">$1</a>');
+
+    for (const raw of lines) {
+      const embedMatch = raw.match(/!\[\[([^\]]+)\]\]/);
+      if (embedMatch) {
+        if (inList) { html += '</ul>'; inList = false; }
+        const ref = embedMatch[1].trim();
+        const attPath = resolveCardAttPath(item, ref);
+        const fname = fileBaseName(attPath);
+        const kind = detectAttKind(attPath);
+        embedded.add(attPath);
+        const rest = raw.replace(/^[-*+]\s+/, '').replace(embedMatch[0], '').trim();
+        if (kind === 'photo') {
+          const preview = nativeCall('readImagePreview', vaultId(), attPath) || '';
+          if (preview) {
+            html += `<img class="card-view-img" data-open-att="${esc(attPath)}" src="${preview}" alt="${esc(fname)}" />`;
+          } else {
+            html += `<button type="button" class="card-view-audio" data-open-att="${esc(attPath)}">${ICO.camera}<span>Открыть ${esc(fname)}</span></button>`;
+          }
+        } else {
+          html += `<button type="button" class="card-view-audio" data-open-att="${esc(attPath)}">${ICO.mic}<span>Слушать ${esc(fname)}</span></button>`;
+        }
+        if (rest) html += `<p>${inline(rest)}</p>`;
+        continue;
+      }
+
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        if (inList) { html += '</ul>'; inList = false; }
+        continue;
+      }
+      const h = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (h) {
+        if (inList) { html += '</ul>'; inList = false; }
+        html += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`;
+        continue;
+      }
+      const li = trimmed.match(/^[-*+]\s+(.+)$/);
+      if (li) {
+        if (!inList) { html += '<ul>'; inList = true; }
+        html += `<li>${inline(li[1])}</li>`;
+        continue;
+      }
+      if (inList) { html += '</ul>'; inList = false; }
+      html += `<p>${inline(trimmed)}</p>`;
+    }
+    if (inList) html += '</ul>';
+
+    const extras = (item.attachments || []).filter((a) => !embedded.has(a.path));
+    if (extras.length) {
+      html += '<h3>Вложения</h3>';
+      for (const a of extras) {
+        if (a.kind === 'photo') {
+          const preview = nativeCall('readImagePreview', vaultId(), a.path) || '';
+          if (preview) {
+            html += `<img class="card-view-img" data-open-att="${esc(a.path)}" src="${preview}" alt="${esc(a.name)}" />`;
+          } else {
+            html += `<button type="button" class="card-view-audio" data-open-att="${esc(a.path)}">${ICO.camera}<span>Открыть ${esc(a.name)}</span></button>`;
+          }
+        } else {
+          html += `<button type="button" class="card-view-audio" data-open-att="${esc(a.path)}">${a.kind === 'audio' ? ICO.mic : ICO.note}<span>${esc(a.name)}</span></button>`;
+        }
+      }
+    }
+    return html || '<div class="empty-state">Карточка пуста</div>';
+  }
+
+  function openInboxCardView(item) {
+    if (!item || !item.path) return;
+    const isMd = /\.md$/i.test(item.path);
+    if (!isMd && (!item.attachments || item.attachments.length === 0)) {
+      nativeCall('openLocalOrHeavyFile', vaultId(), item.path);
+      return;
+    }
+
+    let frontmatter = '';
+    let bodyMd = '';
+    if (isMd) {
+      const res = safeJson(nativeCall('readFile', vaultId(), item.path), null);
+      if (res && res.ok) {
+        const sp = splitFrontmatter(res.content || '');
+        frontmatter = sp.frontmatter;
+        bodyMd = sp.body;
+      } else {
+        bodyMd = '';
+      }
+    }
+
+    let editMode = false;
+    let confirmDel = false;
+
+    const draw = () => {
+      const headActs = (isMd ? `<button class="sheet-close" type="button" id="btnCardEditToggle" aria-label="Редактировать" title="Редактировать">${PENCIL_ICO}</button>` : '')
+        + `<button class="sheet-close" type="button" id="btnCardDelete" aria-label="Удалить" title="Удалить">${TRASH_ICO}</button>`;
+
+      let content = '';
+      if (confirmDel) {
+        content += `
+          <div class="card-confirm-bar">
+            <div class="card-confirm-txt">Удалить карточку (${(item.allPaths || [item.path]).length} ф.) из входящих?</div>
+            <div class="btn-row" style="margin-top:0">
+              <button class="btn btn-sm" type="button" id="btnCardDelCancel">Отмена</button>
+              <button class="btn btn-sm btn-danger" type="button" id="btnCardDelConfirm">Удалить</button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (editMode) {
+        content += `
+          <label class="field-label" for="cardEditMd">Текст карточки</label>
+          <textarea class="field-textarea" id="cardEditMd" rows="12" style="min-height:240px">${esc(bodyMd)}</textarea>
+          <div class="btn-row">
+            <button class="btn" type="button" id="btnCardEditCancel">Отмена</button>
+            <button class="btn btn-primary" type="button" id="btnCardEditSave">Сохранить изменения</button>
+          </div>
+        `;
+      } else {
+        content += `<div class="md-body">${renderCardMarkdown(bodyMd, item)}</div>`;
+      }
+
+      openSheet(item.name || 'Карточка', content, (body) => {
+        const editBtn = document.getElementById('btnCardEditToggle');
+        if (editBtn) {
+          editBtn.onclick = () => {
+            editMode = !editMode;
+            confirmDel = false;
+            draw();
+          };
+        }
+        const delBtn = document.getElementById('btnCardDelete');
+        if (delBtn) {
+          delBtn.onclick = () => {
+            confirmDel = !confirmDel;
+            draw();
+          };
+        }
+        const delCancel = document.getElementById('btnCardDelCancel');
+        if (delCancel) delCancel.onclick = () => { confirmDel = false; draw(); };
+        const delConfirm = document.getElementById('btnCardDelConfirm');
+        if (delConfirm) {
+          delConfirm.onclick = () => {
+            const paths = item.allPaths && item.allPaths.length ? item.allPaths : [item.path];
+            nativeCall('deleteInboxFiles', vaultId(), JSON.stringify(paths));
+            loadStateFromNative();
+            showToast('Карточка удалена');
+            closeSheet();
+            render();
+          };
+        }
+        const edCancel = document.getElementById('btnCardEditCancel');
+        if (edCancel) edCancel.onclick = () => { editMode = false; draw(); };
+        const edSave = document.getElementById('btnCardEditSave');
+        if (edSave) {
+          edSave.onclick = () => {
+            const nextBody = (document.getElementById('cardEditMd') || {}).value || '';
+            const fullMd = frontmatter + nextBody;
+            const wr = safeJson(nativeCall('writeFile', vaultId(), item.path, fullMd), { ok: false });
+            if (wr && wr.ok) {
+              bodyMd = nextBody;
+              editMode = false;
+              showToast('Карточка обновлена');
+              draw();
+            } else {
+              showToast((wr && wr.error) || 'Не удалось сохранить изменения');
+            }
+          };
+        }
+        body.querySelectorAll('[data-open-att]').forEach((el) => {
+          el.onclick = () => {
+            const attPath = el.getAttribute('data-open-att');
+            if (attPath) nativeCall('openLocalOrHeavyFile', vaultId(), attPath);
+          };
+        });
+      }, '', headActs);
+    };
+
+    draw();
+  }
+
+  function openInboxSheet() {
+    let selMode = false;
+    const selected = new Set();
+
+    const draw = () => {
+      const inbox = getInboxList();
+      const headAct = inbox.length
+        ? `<button class="btn btn-sm btn-ghost" type="button" id="btnInboxToggleSel">${selMode ? 'Готово' : 'Выбрать'}</button>`
+        : '';
+
+      let html = '';
+      if (!inbox.length) {
+        html = '<div class="empty-state">Во входящих пока пусто</div>';
+      } else {
+        html += `<div class="card">${inbox.map((item, i) => {
+          const isSel = selected.has(i);
+          if (selMode) {
+            return `
+              <button class="list-row" type="button" data-inbox-sel="${i}">
+                <span class="chk-wrap ${isSel ? 'checked' : ''}"><span class="chk-box"></span></span>
+                <div class="list-main">
+                  <div class="list-title">${esc(item.name)}</div>
+                  <div class="list-sub">${esc(item.subtitle || '')}</div>
+                </div>
+              </button>
+            `;
+          }
+          return `
+            <button class="list-row" type="button" data-inbox-idx="${i}">
+              <div class="list-main">
+                <div class="list-title">${esc(item.name)}</div>
+                <div class="list-sub">${esc(item.subtitle || '')}</div>
+              </div>
+              <span class="list-chevron">›</span>
+            </button>
+          `;
+        }).join('')}</div>`;
+
+        if (selMode) {
+          const allSelected = selected.size === inbox.length;
+          html += `
+            <div class="inbox-sel-bar">
+              <button class="btn btn-sm" type="button" id="btnInboxSelAll">${allSelected ? 'Снять все' : 'Выбрать все'}</button>
+              <button class="btn btn-sm btn-danger" type="button" id="btnInboxDelSel"${selected.size ? '' : ' disabled'}>Удалить (${selected.size})</button>
+            </div>
+          `;
+        }
+      }
+
+      openSheet(`Входящие (${inbox.length})`, html, (body) => {
+        const tog = document.getElementById('btnInboxToggleSel');
+        if (tog) {
+          tog.onclick = () => {
+            selMode = !selMode;
+            if (!selMode) selected.clear();
+            draw();
+          };
+        }
+        body.querySelectorAll('[data-inbox-idx]').forEach((btn) => {
+          btn.onclick = () => {
+            const item = inbox[Number(btn.getAttribute('data-inbox-idx'))];
+            if (item) openInboxCardView(item);
+          };
+        });
+        body.querySelectorAll('[data-inbox-sel]').forEach((btn) => {
+          btn.onclick = () => {
+            const i = Number(btn.getAttribute('data-inbox-sel'));
+            if (selected.has(i)) selected.delete(i);
+            else selected.add(i);
+            draw();
+          };
+        });
+        const selAllBtn = document.getElementById('btnInboxSelAll');
+        if (selAllBtn) {
+          selAllBtn.onclick = () => {
+            if (selected.size === inbox.length) selected.clear();
+            else inbox.forEach((_, i) => selected.add(i));
+            draw();
+          };
+        }
+        const delSelBtn = document.getElementById('btnInboxDelSel');
+        if (delSelBtn) {
+          delSelBtn.onclick = () => {
+            if (!selected.size) return;
+            const paths = [];
+            selected.forEach((i) => {
+              const item = inbox[i];
+              if (item) {
+                (item.allPaths && item.allPaths.length ? item.allPaths : [item.path]).forEach((p) => paths.push(p));
+              }
+            });
+            nativeCall('deleteInboxFiles', vaultId(), JSON.stringify(paths));
+            selected.clear();
+            selMode = false;
+            loadStateFromNative();
+            render();
+            showToast('Выбранные файлы удалены');
+            draw();
+          };
+        }
+      }, '', headAct);
+    };
+
+    draw();
   }
 
   function openSyncLogSheet() {
@@ -1414,6 +1801,7 @@
             <button class="list-row" type="button" data-hi="${i}">
               <div class="list-main">
                 <div class="list-title">${esc(item.name || fileBaseName(item.path))}</div>
+                <div class="list-sub">${esc(item.subtitle || '')}</div>
               </div>
               <span class="list-chevron">›</span>
             </button>
@@ -1459,7 +1847,7 @@
     $main.querySelectorAll('[data-hi]').forEach((el) => {
       el.onclick = () => {
         const item = inbox[Number(el.getAttribute('data-hi'))];
-        if (item && item.path) openVaultFile(item.path, item.name);
+        if (item) openInboxCardView(item);
       };
     });
   }

@@ -2,9 +2,12 @@ package ru.ognenko.pbase
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -462,7 +465,8 @@ class LocalVaultStore(private val context: Context) {
         }
 
         val mdRelPath = "$cardFolder/${safeTitle}.md"
-        writeLocalBytes(vault, mdRelPath, md.toByteArray(Charsets.UTF_8))
+        val mdBytes = md.toByteArray(Charsets.UTF_8)
+        writeLocalBytes(vault, mdRelPath, mdBytes)
         enqueueOutbox(vault, JSONObject().apply {
             put("id", "card_md_${System.currentTimeMillis()}")
             put("type", "file")
@@ -471,6 +475,35 @@ class LocalVaultStore(private val context: Context) {
         })
         savedFiles++
 
+        // Immediately index the card and its attachments in cached manifest so UI shows them at 0ms
+        runCatching {
+            val manifest = loadCachedManifest(vault)
+            val filesObj = manifest.optJSONObject("files") ?: JSONObject().also { manifest.put("files", it) }
+            val nowSec = System.currentTimeMillis() / 1000.0
+            val folderFile = resolveLocalFile(vault, cardFolder)
+            if (folderFile.exists() && folderFile.isDirectory) {
+                folderFile.listFiles()?.filter { it.isFile }?.forEach { f ->
+                    val rel = "$cardFolder/${f.name}"
+                    val lower = f.name.lowercase(Locale.US)
+                    val mime = when {
+                        lower.endsWith(".md") -> "text/markdown"
+                        lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+                        lower.endsWith(".png") -> "image/png"
+                        lower.endsWith(".m4a") -> "audio/mp4"
+                        else -> "application/octet-stream"
+                    }
+                    filesObj.put(rel, JSONObject().apply {
+                        put("size", f.length())
+                        put("mtime", nowSec)
+                        put("sha256", sha256File(f))
+                        put("heavy", false)
+                        put("mime", mime)
+                    })
+                }
+            }
+            saveCachedManifest(vault, manifest)
+        }
+
         appendSyncLog("ok", "Создана карточка во Входящих: $safeTitle ($savedFiles ф.)")
         return JSONObject().apply {
             put("ok", true)
@@ -478,6 +511,109 @@ class LocalVaultStore(private val context: Context) {
             put("folder", cardFolder)
             put("title", cleanTitle)
             put("filesCount", savedFiles)
+        }
+    }
+
+    fun readImagePreviewDataUrl(vault: String, relPath: String, maxW: Int = 900): String {
+        return try {
+            val f = resolveLocalFile(vault, relPath)
+            if (!f.exists() || !f.isFile) return ""
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            var sample = 1
+            if (bounds.outWidth > maxW) {
+                while (bounds.outWidth / (sample * 2) >= maxW) {
+                    sample *= 2
+                }
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeFile(f.absolutePath, opts) ?: return ""
+            val scaled = if (bmp.width > maxW) {
+                val h = (bmp.height.toFloat() * maxW / bmp.width).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bmp, maxW, h, true).also { bmp.recycle() }
+            } else bmp
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            scaled.recycle()
+            "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun deleteInboxPaths(vault: String, pathsJson: String): JSONObject {
+        val arr = runCatching { JSONArray(pathsJson) }.getOrDefault(JSONArray())
+        val deletedPaths = mutableSetOf<String>()
+        val manifest = loadCachedManifest(vault)
+        val filesObj = manifest.optJSONObject("files")
+        val inboxRoot = resolveLocalFile(vault, "00_Входящие").canonicalFile
+
+        for (i in 0 until arr.length()) {
+            val raw = arr.optString(i, "").replace('\\', '/').trim().trimStart('/')
+            if (raw.isEmpty() || !raw.startsWith("00_Входящие/")) continue
+            val f = runCatching { resolveLocalFile(vault, raw) }.getOrNull() ?: continue
+            if (f.exists() && f.isFile) {
+                runCatching { f.delete() }
+            }
+            // Remove empty card subfolder inside 00_Входящие/
+            var parent = f.parentFile
+            while (parent != null && parent.canonicalPath != inboxRoot.canonicalPath && parent.canonicalPath.startsWith(inboxRoot.canonicalPath)) {
+                val list = parent.listFiles()
+                if (list == null || list.isEmpty()) {
+                    runCatching { parent.delete() }
+                    parent = parent.parentFile
+                } else {
+                    break
+                }
+            }
+            filesObj?.remove(raw)
+            deletedPaths.add(raw)
+        }
+
+        if (deletedPaths.isNotEmpty()) {
+            saveCachedManifest(vault, manifest)
+            // Also remove from cached bundle.inbox so UI updates immediately
+            val bundle = loadCachedBundle(vault)
+            val bInbox = bundle.optJSONArray("inbox")
+            if (bInbox != null) {
+                val kept = JSONArray()
+                for (i in 0 until bInbox.length()) {
+                    val obj = bInbox.optJSONObject(i)
+                    val p = (obj?.optString("path", "") ?: bInbox.optString(i, "")).replace('\\', '/').trim().trimStart('/')
+                    if (!deletedPaths.contains(p)) {
+                        kept.put(bInbox.get(i))
+                    }
+                }
+                bundle.put("inbox", kept)
+                saveCachedBundle(vault, bundle)
+            }
+            // Clean pending outbox uploads for deleted paths and enqueue delete operations
+            val outbox = loadOutbox(vault)
+            val nextOutbox = JSONArray()
+            for (i in 0 until outbox.length()) {
+                val item = outbox.optJSONObject(i) ?: continue
+                val p = (item.optString("path", "").ifEmpty { item.optString("local_path", "") }).replace('\\', '/').trim().trimStart('/')
+                if (deletedPaths.contains(p) && item.optString("type") != "delete") {
+                    continue
+                }
+                nextOutbox.put(item)
+            }
+            val nowTs = System.currentTimeMillis()
+            deletedPaths.forEachIndexed { idx, rel ->
+                nextOutbox.put(JSONObject().apply {
+                    put("id", "del_${nowTs}_$idx")
+                    put("type", "delete")
+                    put("path", rel)
+                    put("ts", nowTs)
+                })
+            }
+            saveOutbox(vault, nextOutbox)
+            appendSyncLog("info", "Удалено из Входящих: ${deletedPaths.size} ф.")
+        }
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("deleted", deletedPaths.size)
         }
     }
 

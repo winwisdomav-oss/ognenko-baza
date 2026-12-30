@@ -242,6 +242,43 @@ class MobileBridge(
     }
 
     @JavascriptInterface
+    fun readImagePreview(vault: String, relPath: String): String {
+        val v = if (vault.isBlank()) store.activeVault else vault
+        return store.readImagePreviewDataUrl(v, relPath)
+    }
+
+    @JavascriptInterface
+    fun openLocalOrHeavyFile(vault: String, relPath: String) {
+        val v = if (vault.isBlank()) store.activeVault else vault
+        val localFile = runCatching { store.resolveLocalFile(v, relPath) }.getOrNull()
+        if (localFile != null && localFile.exists() && localFile.isFile) {
+            activity.runOnUiThread {
+                val opened = activity.openCachedFile(localFile)
+                if (!opened) {
+                    Toast.makeText(activity, "Нет приложения для открытия этого файла", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            openHeavyFile(v, relPath)
+        }
+    }
+
+    @JavascriptInterface
+    fun deleteInboxFiles(vault: String, pathsJson: String): String {
+        val v = if (vault.isBlank()) store.activeVault else vault
+        val res = store.deleteInboxPaths(v, pathsJson)
+        if (res.optInt("deleted", 0) > 0 && (store.authToken.isNotEmpty() || store.hasGDriveConfig())) {
+            executor.execute {
+                val syncRes = syncManager.syncVault(v) { phase, done, total ->
+                    emit("sync_progress", JSONObject().put("phase", phase).put("done", done).put("total", total))
+                }
+                emit("sync_done", syncRes)
+            }
+        }
+        return res.toString()
+    }
+
+    @JavascriptInterface
     fun startAudioRecord(vault: String) {
         val v = if (vault.isBlank()) store.activeVault else vault
         activity.runOnUiThread {

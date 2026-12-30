@@ -1231,3 +1231,77 @@ button {
   flex-shrink: 0;
   color: var(--accent);
 }
+
+/* ---- Inbox Card Viewer, Pencil Edit & Multi-Select Delete (v1.4.2) ---- */
+.sheet-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.sheet-head-acts .sheet-close svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+.card-view-img {
+  width: 100%;
+  max-height: 280px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  margin: 8px 0 4px;
+  display: block;
+  background: var(--sidebar);
+}
+.card-view-audio {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 6px 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+}
+.card-view-audio svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.card-confirm-bar {
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+}
+.card-confirm-txt {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--danger);
+  margin-bottom: 8px;
+}
+.inbox-sel-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  margin-top: 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.inbox-sel-bar .btn {
+  flex: 1;
+  height: 44px;
+  font-size: 13.5px;
+}

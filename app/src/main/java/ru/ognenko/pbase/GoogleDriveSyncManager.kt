@@ -274,6 +274,24 @@ class GoogleDriveSyncManager(private val store: LocalVaultStore) {
                             })
                             uploaded++
                             manifestDirty = true
+                        } else if (type == "delete") {
+                            val relPath = item.optString("path", "").replace('\\', '/').trim().trimStart('/')
+                            if (relPath.isNotEmpty()) {
+                                val existingId = remoteFiles.optJSONObject(relPath)?.optString("fileId", "") ?: ""
+                                if (existingId.isNotEmpty()) {
+                                    runCatching {
+                                        driveRequest(
+                                            "PATCH",
+                                            "$DRIVE_API/${enc(existingId)}",
+                                            """{"trashed":true}""".toByteArray(Charsets.UTF_8),
+                                            "application/json"
+                                        )
+                                    }
+                                }
+                                remoteFiles.remove(relPath)
+                                uploaded++
+                                manifestDirty = true
+                            }
                         } else {
                             remaining.put(item)
                         }
