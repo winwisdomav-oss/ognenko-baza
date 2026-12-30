@@ -1,0 +1,396 @@
+package ru.ognenko.pbase
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class LocalVaultStore(private val context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("ognenko_prefs", Context.MODE_PRIVATE)
+
+    val vaultsRoot: File = File(context.filesDir, "vaults").apply { mkdirs() }
+    val metaRoot: File = File(context.filesDir, "meta").apply { mkdirs() }
+    val blobCacheDir: File = File(context.cacheDir, "blobs").apply { mkdirs() }
+
+    fun vaultDir(vault: String): File {
+        val safe = if (vault == "ognenko") "ognenko" else "pbase"
+        return File(vaultsRoot, safe).apply { mkdirs() }
+    }
+
+    // ---- Preferences / Config ----
+
+    var serverUrl: String
+        get() = prefs.getString("server_url", "") ?: ""
+        set(value) = prefs.edit().putString("server_url", value.trim().trimEnd('/')).apply()
+
+    var authToken: String
+        get() = prefs.getString("auth_token", "") ?: ""
+        set(value) = prefs.edit().putString("auth_token", value.trim()).apply()
+
+    var deviceName: String
+        get() = prefs.getString("device_name", android.os.Build.MODEL ?: "android") ?: "android"
+        set(value) = prefs.edit().putString("device_name", value.trim()).apply()
+
+    var activeVault: String
+        get() = prefs.getString("active_vault", "pbase") ?: "pbase"
+        set(value) = prefs.edit().putString("active_vault", if (value == "ognenko") "ognenko" else "pbase").apply()
+
+    var theme: String
+        get() = prefs.getString("theme", "light") ?: "light"
+        set(value) = prefs.edit().putString("theme", value).apply()
+
+    var autoSyncOnOpen: Boolean
+        get() = prefs.getBoolean("auto_sync_open", true)
+        set(value) = prefs.edit().putBoolean("auto_sync_open", value).apply()
+
+    fun getLastSyncTs(vault: String): Long = prefs.getLong("last_sync_$vault", 0L)
+    fun setLastSyncTs(vault: String, ts: Long) = prefs.edit().putLong("last_sync_$vault", ts).apply()
+
+    fun getConfigJson(): JSONObject = JSONObject().apply {
+        put("serverUrl", serverUrl)
+        put("paired", authToken.isNotEmpty() && serverUrl.isNotEmpty())
+        put("deviceName", deviceName)
+        put("activeVault", activeVault)
+        put("theme", theme)
+        put("autoSyncOnOpen", autoSyncOnOpen)
+        put("lastSyncPbase", getLastSyncTs("pbase"))
+        put("lastSyncOgnenko", getLastSyncTs("ognenko"))
+    }
+
+    // ---- Safe Path & Hashing ----
+
+    fun sanitizeRelPath(raw: String): String {
+        val norm = raw.replace('\\', '/').trim().trimStart('/')
+        if (norm.contains("..") || norm.startsWith("/")) {
+            throw SecurityException("Invalid relative path: $raw")
+        }
+        return norm
+    }
+
+    fun resolveLocalFile(vault: String, relPath: String): File {
+        val safe = sanitizeRelPath(relPath)
+        val root = vaultDir(vault).canonicalFile
+        val target = File(root, safe).canonicalFile
+        if (!target.path.startsWith(root.path)) {
+            throw SecurityException("Path traversal blocked: $relPath")
+        }
+        return target
+    }
+
+    fun sha256(bytes: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    fun sha256File(file: File): String {
+        if (!file.exists() || !file.isFile) return ""
+        return sha256(file.readBytes())
+    }
+
+    // ---- File CRUD ----
+
+    fun readTextFile(vault: String, relPath: String): String? {
+        val f = resolveLocalFile(vault, relPath)
+        if (!f.exists() || !f.isFile) return null
+        return f.readText(Charsets.UTF_8)
+    }
+
+    fun writeLocalBytes(vault: String, relPath: String, bytes: ByteArray, mtimeMs: Long? = null): JSONObject {
+        val safe = sanitizeRelPath(relPath)
+        val f = resolveLocalFile(vault, safe)
+        f.parentFile?.mkdirs()
+        f.writeBytes(bytes)
+        if (mtimeMs != null && mtimeMs > 0L) {
+            f.setLastModified(mtimeMs)
+        }
+        val hash = sha256(bytes)
+        return JSONObject().apply {
+            put("path", safe)
+            put("size", bytes.size)
+            put("mtime", f.lastModified() / 1000.0)
+            put("sha256", hash)
+        }
+    }
+
+    fun writeTextFileAndQueue(vault: String, relPath: String, content: String): JSONObject {
+        val safe = sanitizeRelPath(relPath)
+        val prevState = loadSyncState(vault)
+        val baseSha = prevState.optJSONObject(safe)?.optString("sha256", "") ?: ""
+        val meta = writeLocalBytes(vault, safe, content.toByteArray(Charsets.UTF_8))
+        enqueueOutbox(
+            vault,
+            JSONObject().apply {
+                put("id", "edit_${System.currentTimeMillis()}_${safe.hashCode()}")
+                put("type", "edit")
+                put("path", safe)
+                put("base_sha256", baseSha)
+                put("ts", System.currentTimeMillis())
+            }
+        )
+        return meta
+    }
+
+    fun deleteLocalFile(vault: String, relPath: String): Boolean {
+        val f = resolveLocalFile(vault, relPath)
+        return if (f.exists()) f.delete() else false
+    }
+
+    // ---- Local Scan for 3-way Diff ----
+
+    fun scanLocalFiles(vault: String): JSONObject {
+        val root = vaultDir(vault)
+        val result = JSONObject()
+        if (!root.exists()) return result
+        val rootPath = root.canonicalPath
+        root.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                val rel = file.canonicalPath
+                    .removePrefix(rootPath)
+                    .replace('\\', '/')
+                    .trimStart('/')
+                if (rel.isNotEmpty() && !rel.startsWith(".")) {
+                    result.put(rel, JSONObject().apply {
+                        put("size", file.length())
+                        put("mtime", file.lastModified() / 1000.0)
+                        put("sha256", sha256File(file))
+                    })
+                }
+            }
+        }
+        return result
+    }
+
+    // ---- Sync State, Manifest & Bundle Cache ----
+
+    fun loadSyncState(vault: String): JSONObject {
+        val f = File(metaRoot, "state_$vault.json")
+        if (!f.exists()) return JSONObject()
+        return runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+    }
+
+    fun saveSyncState(vault: String, state: JSONObject) {
+        File(metaRoot, "state_$vault.json").writeText(state.toString(), Charsets.UTF_8)
+    }
+
+    fun loadCachedManifest(vault: String): JSONObject {
+        val f = File(metaRoot, "manifest_$vault.json")
+        if (!f.exists()) return JSONObject().apply {
+            put("ok", false)
+            put("vault", vault)
+            put("files", JSONObject())
+            put("counts", JSONObject().put("total", 0).put("light", 0).put("heavy", 0))
+        }
+        return runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+    }
+
+    fun saveCachedManifest(vault: String, manifest: JSONObject) {
+        File(metaRoot, "manifest_$vault.json").writeText(manifest.toString(), Charsets.UTF_8)
+    }
+
+    fun loadCachedBundle(vault: String): JSONObject {
+        val f = File(metaRoot, "bundle_$vault.json")
+        if (!f.exists()) return JSONObject().apply {
+            put("ok", false)
+            put("offline_empty", true)
+            put("vault", vault)
+        }
+        return runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+    }
+
+    fun saveCachedBundle(vault: String, bundle: JSONObject) {
+        File(metaRoot, "bundle_$vault.json").writeText(bundle.toString(), Charsets.UTF_8)
+    }
+
+    // ---- Outbox Queue (Quick Capture + Offline Edits) ----
+
+    fun loadOutbox(vault: String): JSONArray {
+        val f = File(metaRoot, "outbox_$vault.json")
+        if (!f.exists()) return JSONArray()
+        return runCatching { JSONArray(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONArray())
+    }
+
+    fun saveOutbox(vault: String, arr: JSONArray) {
+        File(metaRoot, "outbox_$vault.json").writeText(arr.toString(), Charsets.UTF_8)
+    }
+
+    fun enqueueOutbox(vault: String, item: JSONObject) {
+        val arr = loadOutbox(vault)
+        // Deduplicate edits to the same path
+        if (item.optString("type") == "edit") {
+            val targetPath = item.optString("path")
+            val filtered = JSONArray()
+            for (i in 0 until arr.length()) {
+                val existing = arr.optJSONObject(i) ?: continue
+                if (existing.optString("type") == "edit" && existing.optString("path") == targetPath) {
+                    // Keep original base_sha256 if we already had one
+                    if (item.optString("base_sha256").isEmpty()) {
+                        item.put("base_sha256", existing.optString("base_sha256"))
+                    }
+                    continue
+                }
+                filtered.put(existing)
+            }
+            filtered.put(item)
+            saveOutbox(vault, filtered)
+        } else {
+            arr.put(item)
+            saveOutbox(vault, arr)
+        }
+    }
+
+    fun queueInboxCapture(
+        vault: String,
+        filename: String,
+        bytes: ByteArray,
+        caption: String = ""
+    ): JSONObject {
+        val tsFmt = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
+        val safeName = filename.replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ._-]"), "_").take(80)
+        val relPath = "00_Входящие/${tsFmt}_${safeName}"
+        writeLocalBytes(vault, relPath, bytes)
+
+        if (caption.isNotBlank() && !safeName.endsWith(".md", ignoreCase = true)) {
+            val noteRel = "00_Входящие/${tsFmt}_${safeName}.md"
+            val md = "# Входящее: $safeName\n\nДата: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}\nФайл: [[$safeName]]\n\n$caption\n"
+            writeLocalBytes(vault, noteRel, md.toByteArray(Charsets.UTF_8))
+        }
+
+        val item = JSONObject().apply {
+            put("id", "inbox_${System.currentTimeMillis()}")
+            put("type", "inbox")
+            put("local_path", relPath)
+            put("filename", safeName)
+            put("caption", caption)
+            put("ts", System.currentTimeMillis())
+        }
+        enqueueOutbox(vault, item)
+        return JSONObject().apply {
+            put("ok", true)
+            put("path", relPath)
+            put("filename", safeName)
+            put("queued", true)
+        }
+    }
+
+    // ---- Fast Offline Search (<50ms) ----
+
+    fun searchLocal(vault: String, query: String, limit: Int = 40): JSONArray {
+        val q = query.trim().lowercase(Locale.getDefault())
+        val results = JSONArray()
+        if (q.isEmpty()) return results
+
+        val root = vaultDir(vault)
+        val rootPath = root.canonicalPath
+        val matchedPaths = HashSet<String>()
+
+        if (root.exists()) {
+            root.walkTopDown().forEach { file ->
+                if (results.length() >= limit) return@forEach
+                if (!file.isFile) return@forEach
+                val rel = file.canonicalPath.removePrefix(rootPath).replace('\\', '/').trimStart('/')
+                if (rel.startsWith(".")) return@forEach
+                val lowerPath = rel.lowercase(Locale.getDefault())
+                val nameMatch = lowerPath.contains(q)
+                var snippet = ""
+                var contentMatch = false
+
+                if ((rel.endsWith(".md", true) || rel.endsWith(".txt", true)) && file.length() <= 512 * 1024) {
+                    val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: ""
+                    val idx = text.lowercase(Locale.getDefault()).indexOf(q)
+                    if (idx >= 0) {
+                        contentMatch = true
+                        val start = maxOf(0, idx - 45)
+                        val end = minOf(text.length, idx + q.length + 75)
+                        snippet = text.substring(start, end).replace('\n', ' ').trim()
+                    } else if (nameMatch) {
+                        snippet = text.take(110).replace('\n', ' ').trim()
+                    }
+                }
+
+                if (nameMatch || contentMatch) {
+                    matchedPaths.add(rel)
+                    results.put(JSONObject().apply {
+                        put("path", rel)
+                        put("name", file.name)
+                        put("snippet", snippet)
+                        put("heavy", false)
+                        put("mtime", file.lastModified() / 1000.0)
+                        put("size", file.length())
+                    })
+                }
+            }
+        }
+
+        // Also search heavy files in cached manifest by filename/path
+        val manifest = loadCachedManifest(vault)
+        val filesObj = manifest.optJSONObject("files")
+        if (filesObj != null) {
+            val keys = filesObj.keys()
+            while (keys.hasNext() && results.length() < limit) {
+                val rel = keys.next()
+                if (matchedPaths.contains(rel)) continue
+                if (rel.lowercase(Locale.getDefault()).contains(q)) {
+                    val meta = filesObj.optJSONObject(rel) ?: continue
+                    results.put(JSONObject().apply {
+                        put("path", rel)
+                        put("name", rel.substringAfterLast('/'))
+                        put("snippet", if (meta.optBoolean("heavy", false)) "Документ (откроется по запросу)" else "")
+                        put("heavy", meta.optBoolean("heavy", false))
+                        put("mtime", meta.optDouble("mtime", 0.0))
+                        put("size", meta.optLong("size", 0L))
+                    })
+                }
+            }
+        }
+        return results
+    }
+
+    // ---- Sync Log ----
+
+    fun appendSyncLog(level: String, message: String) {
+        val f = File(metaRoot, "synclog.json")
+        val arr = if (f.exists()) runCatching { JSONArray(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONArray()) else JSONArray()
+        val entry = JSONObject().apply {
+            put("ts", SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(Date()))
+            put("level", level)
+            put("msg", message)
+        }
+        val next = JSONArray()
+        next.put(entry)
+        val maxKeep = 80
+        for (i in 0 until minOf(arr.length(), maxKeep - 1)) {
+            next.put(arr.get(i))
+        }
+        f.writeText(next.toString(), Charsets.UTF_8)
+    }
+
+    fun getSyncLog(): JSONArray {
+        val f = File(metaRoot, "synclog.json")
+        if (!f.exists()) return JSONArray()
+        return runCatching { JSONArray(f.readText(Charsets.UTF_8)) }.getOrDefault(JSONArray())
+    }
+
+    // ---- Blob Cache Cleanup (keep under 120 MB) ----
+
+    fun trimBlobCache(maxBytes: Long = 120L * 1024L * 1024L) {
+        val files = blobCacheDir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
+        var total = files.sumOf { it.length() }
+        for (f in files) {
+            if (total <= maxBytes) break
+            total -= f.length()
+            f.delete()
+        }
+    }
+
+    fun encodeFileBase64(file: File): String {
+        return Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+    }
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OgnenkoBaza" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:windowBackground">#FAF9F5</item>
+        <item name="android:statusBarColor">#F2EFE7</item>
+        <item name="android:navigationBarColor">#FAF9F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="colorPrimary">#C8501E</item>
+        <item name="colorPrimaryDark">#A64D2D</item>
+        <item name="colorAccent">#C8501E</item>
+    </style>
+</resources>
